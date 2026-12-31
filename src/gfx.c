@@ -12,6 +12,7 @@
 #include "corviva.h"
 #include "gpunivel.h"
 #include "ajustes.h"
+#include "semconta.h"
 #include "esmaecer.h"
 
 // A MISTURA, com o estado lembrado. gfx_rect desliga a mistura num desenho
@@ -4140,6 +4141,11 @@ void gfx_vidro(GfxRect r, float raio, int tipo, float cinza, float dens, float a
   float d = dens, tela[4];
   int chapado, video, fumaca, i, contorno = ajustes_vidro_contorno();
   if (r.w <= 0.0f || r.h <= 0.0f || a <= 0.001f) return;
+  if (NV_SEM_VIDRO) {   // semconta.h: a ilha escura; pilula e trilho, um degrau acima
+    if (cinza > 0.06f) gfx_cor(r, raio, 0.12f, 0.124f, 0.143f, a);
+    else gfx_cor(r, raio, 0.082f, 0.086f, 0.102f, a);
+    return;
+  }
   if (!vidroPronto()) {
     gfx_cor(r, raio, 0x1a / 255.0f, 0x1c / 255.0f, 0x21 / 255.0f, 0.94f * a);
     gfx_anel(r, raio, 1.0f, 1.0f, 1.0f, 1.0f, 0.22f * a);

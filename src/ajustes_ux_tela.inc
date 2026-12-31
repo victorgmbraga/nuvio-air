@@ -167,7 +167,10 @@ static const Item TELA[] = {
     ROT("Estilo"), OPC(AJ_HERO_TRANSICAO),
     ROT("Fileiras"), OPC(AJ_ROTULOS), OPC(AJ_NOME_ADDON), OPC(AJ_SUFIXO_TIPO),
     ROT("Continuar assistindo"), OPC(AJ_CW_FURTHEST),
-    ROT("Barra lateral"), OPC(AJ_RAIL_BLUR),
+    ROT("Barra lateral"),
+#ifndef NV_SEM_CONTA
+      OPC(AJ_RAIL_BLUR),
+#endif
 #if (defined(NV_TPK) || defined(__EMSCRIPTEN__)) && !defined(NV_TPK40)
       OPC(AJ_MIC_BUSCA),
 #endif
@@ -180,7 +183,11 @@ static const Item TELA[] = {
     OPC(AJ_TECLADO_ANDROID),
 #endif
     ROT("Cores e vidro"),
-      OPC(AJ_TEMA), OPC(AJ_ARTE_TOM), OPC(AJ_FUNDO), OPC(AJ_COR_LOGO), OPC(AJ_VIDRO), OPC(AJ_VIDRO_CONTORNO), OPC(AJ_FOCO_ACENTO), OPC(AJ_SUAVIZAR_DEGRADES),
+      OPC(AJ_TEMA), OPC(AJ_ARTE_TOM), OPC(AJ_FUNDO), OPC(AJ_COR_LOGO),
+#ifndef NV_SEM_CONTA
+      OPC(AJ_VIDRO), OPC(AJ_VIDRO_CONTORNO),
+#endif
+      OPC(AJ_FOCO_ACENTO), OPC(AJ_SUAVIZAR_DEGRADES),
     ROT("Fileiras"), OPC(AJ_TITULO_FIL), OPC(AJ_PALCO_FUNDO),
     ROT("Logo e abertura"),
       OPC(AJ_LOGO_APP), OPC(AJ_ABERTURA), OPC(AJ_ICONE_APP),
@@ -188,10 +195,12 @@ static const Item TELA[] = {
       OPC(AJ_FONTE_UI), OPC(AJ_TAMANHO_UI), OPC(AJ_ESCALA_TEXTO), OPC(AJ_DET_ESPACO), OPC(AJ_TAMANHO_AJUSTES), OPC(AJ_LAYOUT_AJUSTES),
     ROT("Movimento e relógio"),
       OPC(AJ_ANIM), OPC(AJ_RELOGIO), OPC(AJ_RELOGIO_12H),
+#ifndef NV_SEM_CONTA   // sem descanso e sem vidro (semconta.h)
     ROT("Tela de descanso"),
       OPC(AJ_ESMAECER), OPC(AJ_DESCANSO_ESTILO), OPC(AJ_DESCANSO_FONTE),
     MAIS(),
     ROT("Cores e vidro"), OPC(AJ_VIDRO_OPAC), OPC(AJ_VIDRO_FOSCO), OPC(AJ_VIDRO_QUALIDADE),
+#endif
 
   // NOTAS (decisao do dono, 07/10): so as onze "Notas no titulo". Os oito
   // AJ_MDB_* (qual nota o MDBList baixa) sairam da tela e continuam no enum e na

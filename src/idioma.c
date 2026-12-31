@@ -356,10 +356,12 @@ const char *i18n(const char *s) {
   int lg;
   idioma_registrar(s);
   if (!s || !*s) return s;
-#ifdef NV_SEM_CONTA
-  s = semConta(s);
-#endif
   lg = ajustes_idioma();
+#ifdef NV_SEM_CONTA
+  { const char *ingles;
+    s = semConta(s, &ingles);
+    if (ingles && lg != IDIOMA_PT && lg != IDIOMA_PTPT) return ingles; }
+#endif
   if (lg == IDIOMA_PT) return s;
   if (ordemOk < 0) conferirOrdem();
   if (!ordemOk) return s;

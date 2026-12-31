@@ -2920,7 +2920,7 @@ int ajustes_fonte_primeira(void)      { return ajustes_fonte_prioridade() == 3 |
 int ajustes_fonte_prioridade(void) { int v = valor[AJ_FONTE_PRIORIDADE]; return v < 0 || v > 3 ? 0 : v; }
 int ajustes_enquetes(void)         { return lig(AJ_ENQUETES); }
 int ajustes_busca_cinemeta(void)   { return lig(AJ_BUSCA_CINEMETA); }
-int ajustes_esmaecer(void)         { int v = valor[AJ_ESMAECER]; return v < 0 || v > 5 ? 3 : v; }
+int ajustes_esmaecer(void)         { if (NV_SEM_DESCANSO) return 0; int v = valor[AJ_ESMAECER]; return v < 0 || v > 5 ? 3 : v; }
 int ajustes_descanso_estilo(void)  { int v = valor[AJ_DESCANSO_ESTILO]; return v < 0 || v > 2 ? 0 : v; }
 int ajustes_descanso_fonte(void)   { int v = valor[AJ_DESCANSO_FONTE]; return v < 0 || v > 1 ? 0 : v; }
 // #202: -1 = ultimo modo usado; 0..7 = PlrAspecto a aplicar ao abrir o video.
@@ -3053,7 +3053,7 @@ int ajustes_cor_logo(void) { return lig(AJ_COR_LOGO); }
 int ajustes_vidro(void) { return 1; }
 #else
 int ajustes_vidro(void) {
-  return (lig(AJ_VIDRO) || (valor[AJ_VIDRO] == 2 && !gpun_efeito_ativo(4))) && !SEGURO;
+  return !NV_SEM_VIDRO && (lig(AJ_VIDRO) || (valor[AJ_VIDRO] == 2 && !gpun_efeito_ativo(4))) && !SEGURO;
 }
 int ajustes_fundo(void) {
 #ifdef NV_TIZEN3_LITE
@@ -3063,7 +3063,7 @@ int ajustes_fundo(void) {
 #endif
 }
 int ajustes_vidro_contorno(void) {
-  return lig(AJ_VIDRO_CONTORNO);
+  return NV_SEM_VIDRO || lig(AJ_VIDRO_CONTORNO);   // sem a opcao, o contorno de fabrica
 }
 int ajustes_addons_do_principal(void) { return lig(AJ_ADDONS_PRINCIPAL); }
 #endif
@@ -3074,15 +3074,17 @@ float ajustes_vidro_opacidade(void) {
   return v >= 0 && v < 5 ? F[v] : 0.60f;
 }
 int ajustes_vidro_fosco(void) {
+  if (NV_SEM_VIDRO) return 0;
   return valor[AJ_VIDRO_FOSCO] == 1 || (valor[AJ_VIDRO_FOSCO] == 2 && !gpun_fosco_vetado());
 }
 int ajustes_efeitos_automaticos(void) {
+  if (NV_SEM_VIDRO) return valor[AJ_ANIM] == 2 ? 4 : 0;   // so as animacoes tem o que baixar
   return ((valor[AJ_VIDRO_QUALIDADE] == 0 && valor[AJ_VIDRO] != 1) ? 1 : 0) |
          (valor[AJ_VIDRO_FOSCO] == 2 ? 2 : 0) |
          (valor[AJ_ANIM] == 2 ? 4 : 0) | (valor[AJ_VIDRO] == 2 ? 8 : 0);
 }
 float ajustes_suavizar_degrades(void) { return valor[AJ_SUAVIZAR_DEGRADES] == 2 ? 0.0f : valor[AJ_SUAVIZAR_DEGRADES] == 1 ? 2.0f : 1.0f; }
-int ajustes_vidro_qualidade(void) { return valor[AJ_VIDRO_QUALIDADE] == 1 ? 1 : valor[AJ_VIDRO_QUALIDADE] == 2 ? 2 : gpun_efeito_ativo(1) ? 1 : 0; }   // 0 Automatica, 1 Desempenho, 2 Alta
+int ajustes_vidro_qualidade(void) { return NV_SEM_VIDRO ? 1 : valor[AJ_VIDRO_QUALIDADE] == 1 ? 1 : valor[AJ_VIDRO_QUALIDADE] == 2 ? 2 : gpun_efeito_ativo(1) ? 1 : 0; }   // 0 Automatica, 1 Desempenho, 2 Alta
 // Capturas do teste do vidro: NUVIO_SHOT_VIDRO_OPAC=60|70|78|86|92 e
 // NUVIO_SHOT_VIDRO_FOSCO=1 e NUVIO_SHOT_VIDRO_QUAL=0|1|2 (sem gravar nada). INTENCIONAL no release: so os
 // tests/*_shot.c e ajustes_teste_ux_captura a chamam; nenhum caminho de src/ chega aqui na TV.
@@ -3164,7 +3166,9 @@ float ajustes_tamanho_ajustes(void) {
 static int ajLayoutSelecionavel(void) { return !telefoneui_ativo(); }
 #ifdef NV_SEM_CONTA
 // FORA DESTA BUILD (semconta.h): servidores pessoais, TV ao vivo, escolha de
-// perfil, logo Classico, Guia de uso e o tour da 2.0. Nenhum atalho leva a elas.
+// perfil, logo Classico, Guia de uso, o tour da 2.0, a interface de vidro e a tela de
+// descanso. Nenhum atalho leva a elas. O desfoque da barra lateral vai junto: e do mesmo
+// efeito, e nesta TV so a previa dele existia.
 static int ajRemovido(int op) {
   switch (op) {
     case AJ_JF_LIGADO: case AJ_JF_SERVIDOR: case AJ_JF_ENTRAR: case AJ_JF_SAIR:
@@ -3182,6 +3186,9 @@ static int ajRemovido(int op) {
     case AJ_LIVETV_SUGERIR: case AJ_LIVETV_DIAG: case AJ_LIVETV_RES: case AJ_LIVETV_ESPERA:
     case AJ_LIVETV_FORMATO: case AJ_LIVETV_MODO: case AJ_LIVETV_PROXY: case AJ_PS_FUNDO:
     case AJ_PS_CONTINUAR: case AJ_LOGO_APP: case AJ_GUIA: case AJ_NOVIDADES20:
+    case AJ_VIDRO: case AJ_VIDRO_CONTORNO: case AJ_VIDRO_OPAC: case AJ_VIDRO_FOSCO:
+    case AJ_VIDRO_QUALIDADE: case AJ_RAIL_BLUR:
+    case AJ_ESMAECER: case AJ_DESCANSO_ESTILO: case AJ_DESCANSO_FONTE:
       return 1;
     default: return 0;
   }

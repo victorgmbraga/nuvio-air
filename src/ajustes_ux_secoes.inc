@@ -762,6 +762,7 @@ static void ajcApaVidro(int A) {
   ajcFoco(AJ_VIDRO, 36, 36, 290, 288, 26);
   ajcFoco(AJ_VIDRO_CONTORNO, 36, 36, 290, 288, 26);
   ajcFoco(AJ_VIDRO_FOSCO, 36, 36, 290, 288, 26);
+  if (NV_SEM_VIDRO) return;   // a escala das opacidades e so do vidro
   CVID(352, 230, 252, 94, 22);
   for (i = 0; i < 5; i++) {
     static const float F[5] = { 0.60f, 0.70f, 0.78f, 0.86f, 0.92f };

@@ -16,6 +16,7 @@
 // --- apoio ---------------------------------------------------------------------------
 static float ajcLig(int op) {   // 0..1: o interruptor, animado pela mola da linha
   if (op < 0 || op >= AJ_N) return 1.0f;
+  if (NV_SEM_VIDRO && op == AJ_VIDRO) return 0.0f;
   { float v = ajMov(op, (float)uxValorAtual(op)); v = 1.0f - v; return v < 0 ? 0 : v > 1 ? 1 : v; }
 }
 static float ajcValor(int op) { return op >= 0 && op < AJ_N ? ajMov(op, (float)valor[op]) : 0.0f; }

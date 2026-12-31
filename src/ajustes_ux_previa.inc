@@ -689,7 +689,7 @@ static void ajMiniPlayerUi(GfxRect r, float F, float a) {
 // Uma faixa da tela de Ajustes no tamanho `F` (Tamanho dos Ajustes): quanto
 // maior, menos linhas cabem na ilha. Cartao de 180x300.
 static void ajMiniAjustesUi(GfxRect r, float F, float a) {
-  static const int OPS[8] = { AJ_TEMA, AJ_FUNDO, AJ_COR_LOGO, AJ_VIDRO, AJ_FONTE_UI, AJ_TAMANHO_UI, AJ_ANIM, AJ_RELOGIO };
+  static const int OPS[8] = { AJ_TEMA, AJ_FUNDO, AJ_COR_LOGO, NV_SEM_VIDRO ? AJ_FOCO_ACENTO : AJ_VIDRO, AJ_FONTE_UI, AJ_TAMANHO_UI, AJ_ANIM, AJ_RELOGIO };
   float k = r.w / 180.0f, u = k * F * 1.15f, ix = r.x + 10 * k, iy = r.y + 10 * k, iw = r.w - 20 * k, ih = r.h - 20 * k;
   float y, lh = 40 * u;
   int i;

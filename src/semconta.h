@@ -48,6 +48,16 @@
 // do app) seguem.
 #define NV_SEM_GUIA   NV_LOCAL
 
+// SEM INTERFACE DE VIDRO E SEM TELA DE DESCANSO.
+//   NV_SEM_VIDRO     toda ilha, folha e botao sai na cor lisa. Alem de ajustes_vidro()
+//                    valer 0, gfx_vidro() pinta solido: ha telas que chamam o material
+//                    sem perguntar pelo ajuste. Nenhum desfoque do fundo e feito.
+//   NV_SEM_DESCANSO  a tela parada nao escurece nem mostra vitrine ou relogio, e o app
+//                    nao segura o protetor de tela da propria TV.
+// O que ja estava gravado nos ajustes desta TV deixa de valer nos dois casos.
+#define NV_SEM_VIDRO    NV_LOCAL
+#define NV_SEM_DESCANSO NV_LOCAL
+
 // Textos novos, de telas que so esta build tem. As frases que falavam da conta sao
 // trocadas em i18n() (semconta_textos.h).
 #define NV_LOCAL_TXT_NOVO   "Cole o link do manifest.json do addon. Com \"Digitar pelo celular\" dá para colar vários de uma vez, separados por espaço."

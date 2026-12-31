@@ -2,6 +2,7 @@
 #define NV_ESCALA_TELA
 #include "central.h"
 #include "centrallista.h"
+#include "semconta.h"
 #include "chsegura.h"
 #include "ajustes.h"
 #include "anim.h"
@@ -573,7 +574,8 @@ static void botao(GfxRect r, const char *icone, const char *rot, const char *val
   TxtLinha l, v;
   ajustes_acento(&ar, &ag, &ab);
   // Share the cached frost even with interface glass off; never blur per tile.
-  if (f > 0.01f) gfx_vidro_folha(r, CC_BOTAO_R / r.h, f * a);
+  if (NV_SEM_VIDRO) superficie(r, CC_BOTAO_R, f, f * a);
+  else if (f > 0.01f) gfx_vidro_folha(r, CC_BOTAO_R / r.h, f * a);
   if (ligado >= 0 && ligF > 0.005f) gfx_cor(r, CC_BOTAO_R / r.h, ar, ag, ab, a * ligF * (1.0f - 0.08f * f));
   if (ligado < 0 || ligF < 0.995f) superficie(r, CC_BOTAO_R, f, a * (1.0f - ligF) * (1.0f - f));
   if (f > 0.01f) {

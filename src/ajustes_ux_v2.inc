@@ -231,7 +231,7 @@ static void aj2MenuValor(int sec, char *b, size_t n) {
                                 : home ? "Trailer: só na home" : "Trailer automático desligado"));
       return; }
     case AJS_APARENCIA:   // "Frost · Vidro ligado"
-      snprintf(b, n, "%s · %s", i18n(textoValor(AJ_FUNDO)), i18n(lig(AJ_VIDRO) ? "Vidro ligado" : "Sem vidro"));
+      snprintf(b, n, "%s · %s", i18n(textoValor(AJ_FUNDO)), i18n(NV_SEM_VIDRO ? textoValor(AJ_TEMA) : lig(AJ_VIDRO) ? "Vidro ligado" : "Sem vidro"));
       return;
     case AJS_REPRODUCAO:   // "4K · Fonte: o Nuvio escolhe"
       snprintf(b, n, "%s · %s", i18n(textoValor(AJ_QUALIDADE)),
