@@ -81,6 +81,13 @@ static int guiaExemplo;
 static float guiaExT, guiaRol, guiaRolAlvo, guiaRolV;
 static GuiaVista gv = { GI_CAP0, GC_INDICE, -1, 0, 0, 0 };
 static GfxMini guiaMiniVis, guiaMiniEx;
+typedef struct {
+  int ok, tipo, ent, w, h, fade, daNov;
+  float x0, y0, esc;
+  int idioma, vidro, fonte, corViva;
+  float acR, acG, acB;
+} GuiaMiniChave;
+static GuiaMiniChave guiaMiniVisChave, guiaMiniExChave;
 static int guiaDesenhandoMini;   // dentro da miniatura do proprio guia: sem FBO aninhado
 #ifdef NV_TOUCH_UI
 static float guiaIdxRol, guiaInspRol;
@@ -171,6 +178,8 @@ static void guiaFechar(void) {
   guiaExemplo = 0;
   gfx_mini_liberar(&guiaMiniVis);
   gfx_mini_liberar(&guiaMiniEx);
+  guiaMiniVisChave.ok = 0;
+  guiaMiniExChave.ok = 0;
 }
 // Sai pelo Voltar: para o cartao, se veio dele; senao, a linha do guia em
 // Sobre e ajuda.
@@ -569,10 +578,26 @@ static void guiaCenaGuia(int rotulos) {
 
 // Desenha a cena `gv` numa miniatura do tamanho `w` x `h` em (x, y): a regiao
 // [x0, x0 + w/esc] x [y0, ...] do layout. `fade` = a base some (o .gv.fade).
+// Cacheia o FBO por chave de estado da cena estatica para nao re-renderizar a 60 Hz.
 static int guiaMiniCena(GfxMini *m, int tipo, int ent, GfxRect r, float x0, float y0, float esc, float raio, int fade) {
-  (void)ent;
+  GuiaMiniChave *ck = m == &guiaMiniVis ? &guiaMiniVisChave : m == &guiaMiniEx ? &guiaMiniExChave : NULL;
+  GuiaMiniChave k;
+  int rw = (int)r.w, rh = (int)r.h;
   if (guiaDesenhandoMini) return 0;
-  if (!gfx_mini_alvo(m, (int)r.w, (int)r.h)) return 0;
+  if (!gfx_mini_alvo(m, rw, rh)) return 0;
+  if (ck) {
+    memset(&k, 0, sizeof k);
+    k.ok = 1; k.tipo = tipo; k.ent = ent; k.w = rw; k.h = rh; k.fade = fade;
+    k.daNov = gv.daNov; k.x0 = x0; k.y0 = y0; k.esc = esc;
+    k.idioma = ajustes_idioma(); k.vidro = ajustes_vidro();
+    k.fonte = (int)txt_fonte_interface(); k.corViva = ajustes_cor_viva();
+    ajustes_acento(&k.acR, &k.acG, &k.acB);
+    if (ck->ok && m->fbo && m->w == rw && m->h == rh && memcmp(ck, &k, sizeof k) == 0) {
+      gfx_mini_desenhar(m, r, raio, 1);
+      return 1;
+    }
+  }
+  int pendTxtAntes = txt_pendentes;
   gfx_mini_comecar(m, x0, y0, esc);
   gfx_cor((GfxRect){ x0, y0, r.w / esc, r.h / esc }, 0, 0.047f, 0.051f, 0.063f, 1);
   switch (tipo) {
@@ -595,6 +620,12 @@ static int guiaMiniCena(GfxMini *m, int tipo, int ent, GfxRect r, float x0, floa
   }
   if (fade) gfx_mini_esvanecer((GfxRect){ x0, y0 + (r.h - 60) / esc, r.w / esc, 60 / esc }, 0.85f);
   gfx_mini_terminar();
+  if (ck) {
+    int texPend = 0;
+    tex_estatisticas(NULL, &texPend, NULL, NULL, NULL);
+    if (txt_pendentes == pendTxtAntes && texPend == 0) *ck = k;
+    else ck->ok = 0;
+  }
   gfx_mini_desenhar(m, r, raio, 1);
   return 1;
 }

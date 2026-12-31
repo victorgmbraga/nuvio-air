@@ -1197,9 +1197,8 @@ static void aj2CartoesFundo(GfxRect ln, float y, float a) {
     } else txt_desenhar_alpha(t, cx + 10, y + 10 + mh + 10 + (29 - t.h) * 0.5f, 0.6f * a);
   }
 }
-static void ajDesenharLinha(int item, float y, float f, float a) {
+static void ajDesenharLinhaAlt(int item, float y, float h, float f, float a) {
   int op = TELA[item].op, tipo = ajTipo(op);
-  float h = ajLinhaH(item);
   GfxRect fr = aj2ListaR();
   GfxRect ln = { fr.x + 18.0f, y, fr.w - 36.0f, h };
   int desligada = inativa(op), emFoco = f > 0.5f, ed = ajEditandoLinha(op);
@@ -1382,6 +1381,12 @@ static void ajDesenharLinha(int item, float y, float f, float a) {
   // A REGUA DA COR DE DESTAQUE (editando): claros, profundos, dinamicas, Textura.
   if (ajPaleta(op) && abre && ed) aj2Regua(op, ln, y + AJ2_LN_LINHA1 + 20.0f, a);
 #undef AJ_VMAX
+}
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((unused))
+#endif
+static void ajDesenharLinha(int item, float y, float f, float a) {
+  ajDesenharLinhaAlt(item, y, ajLinhaH(item), f, a);
 }
 
 // Cabecalho de grupo (grpV2): nome 26/800, contagem 22 a direita, fio de 1 px.

@@ -935,9 +935,9 @@ static float larguraAvisoV2(const Aviso *v, LinhasV2 *L) {
   }
   return w + (v2PadE(v) - PAD_E) + (V2_PAD_D - PAD_D);
 }
-static void desenharAvisoV2(const Aviso *v, GfxRect r, float a) {
-  LinhasV2 L;
-  float pe = v2PadE(v), tot = larguraAvisoV2(v, &L) + PAD_E + PAD_D;
+static void desenharAvisoV2Com(const Aviso *v, GfxRect r, float a, float cw, const LinhasV2 *Lp) {
+  LinhasV2 L = *Lp;
+  float pe = v2PadE(v), tot = cw + PAD_E + PAD_D;
   float x = r.x + (r.w - tot) * 0.5f + pe, yc = r.y + r.h * 0.5f, cr, cg, cb;
   float disco = v->titulo[0] ? 56.0f : 40.0f, ic = v->titulo[0] ? 26.0f : 22.0f;
   corV2(v->tipo, &cr, &cg, &cb);
@@ -962,11 +962,16 @@ static void desenharAvisoV2(const Aviso *v, GfxRect r, float a) {
   }
 }
 
-typedef struct { Frase f; TxtLinha meta, mais, abre; int nMais; } LinhasAviso;
+typedef struct { Frase f; TxtLinha meta, mais, abre; int nMais; LinhasV2 v2; int ehV2; } LinhasAviso;
 // Largura do aviso (sem o recuo) e as linhas dele. `nMais` = quantos esperam.
 static float larguraAviso(const Aviso *v, int nMais, LinhasAviso *L) {
   float w = larguraLead(v) + VAO;
-  if (avisoV2(v)) { LinhasV2 L2; memset(L, 0, sizeof *L); return larguraAvisoV2(v, &L2); }
+  if (avisoV2(v)) {
+    memset(L, 0, sizeof *L);
+    L->ehV2 = 1;
+    return larguraAvisoV2(v, &L->v2);
+  }
+  L->ehV2 = 0;
   memset(&L->meta, 0, sizeof L->meta); memset(&L->mais, 0, sizeof L->mais);
   memset(&L->abre, 0, sizeof L->abre);
   fraseMontar(&L->f, v->texto, NV_ILHA_TEXTO_MAX);
@@ -992,38 +997,40 @@ static float larguraAviso(const Aviso *v, int nMais, LinhasAviso *L) {
   return w;
 }
 
-static void desenharAviso(const Aviso *v, GfxRect r, float a) {
-  LinhasAviso L;
-  float cw;
-  if (avisoV2(v)) { desenharAvisoV2(v, r, a); return; }
-  cw = larguraAviso(v, esperando(), &L);
+static void desenharAvisoCom(const Aviso *v, GfxRect r, float a, float cw, const LinhasAviso *Lp) {
+  if (Lp->ehV2) { desenharAvisoV2Com(v, r, a, cw, &Lp->v2); return; }
   float x = r.x + (r.w - cw) * 0.5f, yc = r.y + r.h * 0.5f;
   desenharLead(v, x, yc, a);
   x += larguraLead(v) + VAO;
-  fraseDesenhar(&L.f, x, yc, a);
-  x += L.f.w;
+  fraseDesenhar(&Lp->f, x, yc, a);
+  x += Lp->f.w;
   if (v->meta[0]) {
     x += VAO;
-    txt_desenhar_alpha(L.meta, x, yc - (float)L.meta.h * 0.5f, a);
-    x += (float)L.meta.w;
+    txt_desenhar_alpha(Lp->meta, x, yc - (float)Lp->meta.h * 0.5f, a);
+    x += (float)Lp->meta.w;
   }
   if (v->vivo) {
     x += VAO;
     gfx_cor((GfxRect){ x, yc - PONTO_VIVO * 0.5f, PONTO_VIVO, PONTO_VIVO }, 0.5f, 1.0f, 0.353f, 0.322f, a);
     x += PONTO_VIVO;
   }
-  if (L.nMais) {
-    float cwM = (float)L.mais.w + 16.0f < 30.0f ? 30.0f : (float)L.mais.w + 16.0f;
+  if (Lp->nMais) {
+    float cwM = (float)Lp->mais.w + 16.0f < 30.0f ? 30.0f : (float)Lp->mais.w + 16.0f;
     x += 16.0f;
     gfx_cor((GfxRect){ x, yc - 13.0f, cwM, 26.0f }, 0.5f, 1.0f, 1.0f, 1.0f, 0.12f * a);
-    txt_desenhar_alpha(L.mais, x + (cwM - (float)L.mais.w) * 0.5f, yc - (float)L.mais.h * 0.5f, a);
+    txt_desenhar_alpha(Lp->mais, x + (cwM - (float)Lp->mais.w) * 0.5f, yc - (float)Lp->mais.h * 0.5f, a);
     x += cwM;
   }
   if (v->tecla) {
     x += 18.0f;
     sintro_tecla_atalho(x, yc - TECLA * 0.5f, TECLA, a);
-    txt_desenhar_alpha(L.abre, x + TECLA + 8.0f, yc - (float)L.abre.h * 0.5f, a);
+    txt_desenhar_alpha(Lp->abre, x + TECLA + 8.0f, yc - (float)Lp->abre.h * 0.5f, a);
   }
+}
+static void desenharAviso(const Aviso *v, GfxRect r, float a) {
+  LinhasAviso L;
+  float cw = larguraAviso(v, esperando(), &L);
+  desenharAvisoCom(v, r, a, cw, &L);
 }
 
 // Largura do relogio e da atividade (sem o recuo), e as linhas deles.
@@ -1062,12 +1069,9 @@ static float larguraConteudo(int m, TxtLinha *t1, TxtLinha *t2) {
   return w;
 }
 
-static void desenharConteudo(int m, GfxRect r, float a, Uint32 agora) {
-  TxtLinha t1, t2;
-  float cw, x, yc = r.y + r.h * 0.5f;
+static void desenharConteudoCom(int m, GfxRect r, float a, Uint32 agora, float cw, TxtLinha t1, TxtLinha t2) {
+  float x, yc = r.y + r.h * 0.5f;
   if (a < 0.01f) return;
-  if (m == M_AVISO) { desenharAviso(&mostraA, r, a); return; }
-  cw = larguraConteudo(m, &t1, &t2);
   // Centrado na pilula: durante a mola o conteudo nao fica grudado num lado.
   x = r.x + (r.w - cw) * 0.5f;
   if (m == M_RELOGIO) {
@@ -1128,6 +1132,14 @@ static void desenharConteudo(int m, GfxRect r, float a, Uint32 agora) {
         gfx_cor((GfxRect){ trilho.x, trilho.y, trilho.w * pr, 3.0f }, 0.5f, cr, cg, cb, a);
     } }
 }
+static void desenharConteudo(int m, GfxRect r, float a, Uint32 agora) {
+  TxtLinha t1, t2;
+  float cw;
+  if (a < 0.01f) return;
+  if (m == M_AVISO) { desenharAviso(&mostraA, r, a); return; }
+  cw = larguraConteudo(m, &t1, &t2);
+  desenharConteudoCom(m, r, a, agora, cw, t1, t2);
+}
 
 // --- o cartao na pilula --------------------------------------------------------
 #define CT_TIT_MAX 300.0f
@@ -1182,9 +1194,8 @@ static GfxRect capaNaPilula(const IlhaCartao *c, GfxRect r) {
   return (GfxRect){ x, r.y + r.h * 0.5f - CT_CAPA_H * 0.5f, CT_CAPA_W, CT_CAPA_H };
 }
 
-static void desenharCartao(const IlhaCartao *c, int qual, GfxRect r, float a) {
-  LinhasCartao L;
-  float cw = larguraCartao(c, qual, &L);
+static void desenharCartaoCom(const IlhaCartao *c, int qual, GfxRect r, float a, float cw, const LinhasCartao *Lp) {
+  LinhasCartao L = *Lp;
   float x = r.x + (r.w - cw) * 0.5f, yc = r.y + r.h * 0.5f, cr, cg, cb, xTexto;
   int barra = qual == ILHA_VIVO && c->progresso >= 0.0f;
   float yt = barra ? yc - 3.0f : yc;
@@ -2114,9 +2125,12 @@ static void ilha_desenharCorpo_(Uint32 agora) {
   alvoH = alvo == M_RELOGIO ? NV_ILHA_H : NV_ILHA_H_ABERTA;
   if (alvo == M_AVISO && avisoV2(&cur)) alvoH = V2_AV_H;
   if (alvo == M_ATIVIDADE && atvV2) alvoH = V2_ATV_H;
-  if (alvo == M_CARTAO) { LinhasCartao L; alvoW = PAD_E + PAD_D + larguraCartao(&cartoes[cartaoVez], cartaoVez, &L); }
-  else if (alvo == M_AVISO) { LinhasAviso L; alvoW = PAD_E + PAD_D + larguraAviso(&cur, esperando(), &L); }
-  else alvoW = PAD_E + PAD_D + larguraConteudo(alvo, &t1, &t2);
+  LinhasCartao alvoLC;
+  LinhasAviso alvoLA;
+  float alvoCw = 0.0f;
+  if (alvo == M_CARTAO) { alvoCw = larguraCartao(&cartoes[cartaoVez], cartaoVez, &alvoLC); alvoW = PAD_E + PAD_D + alvoCw; }
+  else if (alvo == M_AVISO) { alvoCw = larguraAviso(&cur, esperando(), &alvoLA); alvoW = PAD_E + PAD_D + alvoCw; }
+  else { alvoCw = larguraConteudo(alvo, &t1, &t2); alvoW = PAD_E + PAD_D + alvoCw; }
   if (alvo == M_RELOGIO && dsVez != DS_DESLIGADO) {
     float bw, bh;
     desempenho_corpo_tam(dsVez, &bw, &bh);
@@ -2155,7 +2169,9 @@ static void ilha_desenharCorpo_(Uint32 agora) {
   // O alvo do voo e a pilula ASSENTADA (a mola da forma e mais rapida que a
   // do voo: quando o quadro pousa, ela ja esta la).
   { LinhasCartao Lv;
-    float pw = voo ? PAD_E + PAD_D + larguraCartao(&cartoes[ILHA_VIVO], ILHA_VIVO, &Lv) : alvoW;
+    float pw = !voo ? alvoW
+             : (alvo == M_CARTAO && cartaoVez == ILHA_VIVO) ? alvoW
+             : PAD_E + PAD_D + larguraCartao(&cartoes[ILHA_VIVO], ILHA_VIVO, &Lv);
     GfxRect pf = { dir ? x - pw : x, y, pw, NV_ILHA_H_ABERTA };
     vooPasso(agora);
     if (A < 0.01f) {
@@ -2286,8 +2302,18 @@ static void ilha_desenharCorpo_(Uint32 agora) {
     central_segurar_desenhar(R, raio, A, agora);
     gfx_recorte(R.x + 6.0f, R.y, R.w - 12.0f, R.h);
     if (aPil > 0.0f) {
-      if (mostra == M_CARTAO) desenharCartao(&mostraC, mostraQual, r, A * conteudoA * aPil);
-      else desenharConteudo(mostra, r, A * conteudoA * aPil, agora);
+      float aCont = A * conteudoA * aPil;
+      if (mostra == alvo && !trocando) {
+        if (mostra == M_CARTAO) desenharCartaoCom(&mostraC, mostraQual, r, aCont, alvoCw, &alvoLC);
+        else if (mostra == M_AVISO) desenharAvisoCom(&mostraA, r, aCont, alvoCw, &alvoLA);
+        else desenharConteudoCom(mostra, r, aCont, agora, alvoCw, t1, t2);
+      } else if (mostra == M_CARTAO) {
+        LinhasCartao L;
+        float cw = larguraCartao(&mostraC, mostraQual, &L);
+        desenharCartaoCom(&mostraC, mostraQual, r, aCont, cw, &L);
+      } else {
+        desenharConteudo(mostra, r, aCont, agora);
+      }
     }
     if (aMod > 0.0f && modalT > 0.0f) desenharModal(modalAlvo(r, dir), A * aMod);
     if (corpoT > 0.0f && corpoFn && modalT <= 0.0f) {

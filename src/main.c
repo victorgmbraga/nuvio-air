@@ -449,6 +449,10 @@ static QuadroRelogio quadroRel = { 0, 0, 0, 0.0 };
 static Uint32 soltarMouseEm = 0;
 static SDL_Event soltarMouse;
 
+static int pedKeyPronto(time_t *bloqueado);
+static int pedShotPronto(time_t *bloqueado);
+static int pedShotPendente(void);
+
 static void teclasInjetadas(void (*entregar)(const SDL_Event *)) {
   if (soltarMouseEm && SDL_GetTicks() >= soltarMouseEm) {
     soltarMouseEm = 0;
@@ -461,7 +465,7 @@ static void teclasInjetadas(void (*entregar)(const SDL_Event *)) {
     soltarEm = 0;
   }
   static time_t bloqueadoKey;
-  if (!pedidoNovo("/tmp/nuvio-key", &bloqueadoKey)) return;
+  if (!pedKeyPronto(&bloqueadoKey)) return;
   FILE *f = fopen("/tmp/nuvio-key", "r");
   if (!f) return;
   // A tecla injetada tambem conta como gente no controle: sem isto a tela de
@@ -699,51 +703,102 @@ static const char *pedidoVideo(void) {
 #ifndef __EMSCRIPTEN__
 static _Atomic long pedVidTam;      // tamanho visto pelo fio (<=0: nada)
 static _Atomic long pedVidMtime;    // st_mtime visto pelo fio
+static _Atomic long pedKeyTam;      // /tmp/nuvio-key
+static _Atomic long pedKeyMtime;
+static _Atomic long pedShotTam;     // /tmp/nuvio-shot-req
+static _Atomic long pedShotMtime;
 static _Atomic int pedVidFioOk;     // 1 = o fio esta de pe
 static void *pedVidFio(void *x) {
+  int ciclo = 0;
   (void)x;
   for (;;) {
     struct stat st;
-    struct timespec a, b;
-    double ms;
     int ok;
-    clock_gettime(CLOCK_MONOTONIC, &a);
-    ok = stat(pedidoVideo(), &st) == 0;
-    clock_gettime(CLOCK_MONOTONIC, &b);
-    ms = (double)(b.tv_sec - a.tv_sec) * 1000.0 + (double)(b.tv_nsec - a.tv_nsec) / 1e6;
-    if (ms > 100.0) {
-      printf("[aux] stat do pedido de video levou %.0f ms (disco parado; fora do fio principal)\n", ms);
-      fflush(stdout);
+    // /tmp/nuvio-key e /tmp/nuvio-shot-req a cada 50 ms (fora do fio principal:
+    // elimina 120 stat()/s sincronos no loop de desenho mantendo smokes ageis).
+    ok = stat("/tmp/nuvio-key", &st) == 0;
+    atomic_store(&pedKeyMtime, ok ? (long)st.st_mtime : 0L);
+    atomic_store(&pedKeyTam, ok ? (long)st.st_size : -1L);
+    ok = stat("/tmp/nuvio-shot-req", &st) == 0;
+    atomic_store(&pedShotMtime, ok ? (long)st.st_mtime : 0L);
+    atomic_store(&pedShotTam, ok ? (long)st.st_size : -1L);
+    // pedidoVideo() a cada 250 ms (5 ciclos de 50 ms), como antes.
+    if ((ciclo++ % 5) == 0) {
+      struct timespec a, b;
+      double ms;
+      clock_gettime(CLOCK_MONOTONIC, &a);
+      ok = stat(pedidoVideo(), &st) == 0;
+      clock_gettime(CLOCK_MONOTONIC, &b);
+      ms = (double)(b.tv_sec - a.tv_sec) * 1000.0 + (double)(b.tv_nsec - a.tv_nsec) / 1e6;
+      if (ms > 100.0) {
+        printf("[aux] stat do pedido de video levou %.0f ms (disco parado; fora do fio principal)\n", ms);
+        fflush(stdout);
+      }
+      atomic_store(&pedVidMtime, ok ? (long)st.st_mtime : 0L);
+      atomic_store(&pedVidTam, ok ? (long)st.st_size : -1L);
     }
-    atomic_store(&pedVidMtime, ok ? (long)st.st_mtime : 0L);
-    atomic_store(&pedVidTam, ok ? (long)st.st_size : -1L);
-    { struct timespec z = { 0, 250000000L }; nanosleep(&z, NULL); }
+    { struct timespec z = { 0, 50000000L }; nanosleep(&z, NULL); }
   }
   return NULL;
 }
+static void pedAuxIniciar(void) {
+  static int tentou;
+  if (tentou) return;
+  tentou = 1;
+  pedidoVideo();   // monta o caminho aqui, antes do fio ler
+  atomic_store(&pedVidTam, -1L);
+  atomic_store(&pedKeyTam, -1L);
+  atomic_store(&pedShotTam, -1L);
+  { pthread_t t;
+    if (pthread_create(&t, NULL, pedVidFio, NULL) == 0) { pthread_detach(t); atomic_store(&pedVidFioOk, 1); } }
+}
 #endif
+static int pedKeyPronto(time_t *bloqueado) {
+#ifndef __EMSCRIPTEN__
+  pedAuxIniciar();
+  if (atomic_load(&pedVidFioOk)) {
+    if (atomic_load(&pedKeyTam) <= 0) return 0;
+    if (*bloqueado && (time_t)atomic_load(&pedKeyMtime) == *bloqueado) return 0;
+    *bloqueado = 0;
+    atomic_store(&pedKeyTam, -1L);
+    return 1;
+  }
+#endif
+  return pedidoNovo("/tmp/nuvio-key", bloqueado);
+}
+static int pedShotPendente(void) {
+#ifndef __EMSCRIPTEN__
+  if (atomic_load(&pedVidFioOk)) return atomic_load(&pedShotTam) > 0;
+#endif
+  return 0;
+}
+static int pedShotPronto(time_t *bloqueado) {
+#ifndef __EMSCRIPTEN__
+  pedAuxIniciar();
+  if (atomic_load(&pedVidFioOk)) {
+    if (atomic_load(&pedShotTam) <= 0) return 0;
+    if (*bloqueado && (time_t)atomic_load(&pedShotMtime) == *bloqueado) return 0;
+    *bloqueado = 0;
+    atomic_store(&pedShotTam, -1L);
+    return 1;
+  }
+#endif
+  return pedidoNovo("/tmp/nuvio-shot-req", bloqueado);
+}
 static void videoSeSolicitado(void) {
   static time_t bloqueado;
   char url[1024];
   FILE *f;
   p2pTesteBombear();
 #ifndef __EMSCRIPTEN__
-  { static int tentou;
-    if (!tentou) {
-      pthread_t t;
-      tentou = 1;
-      pedidoVideo();   // monta o caminho aqui, antes do fio ler
-      atomic_store(&pedVidTam, -1L);
-      if (pthread_create(&t, NULL, pedVidFio, NULL) == 0) { pthread_detach(t); atomic_store(&pedVidFioOk, 1); }
-    }
-    if (atomic_load(&pedVidFioOk)) {
-      // Mesma regra de pedidoNovo, com o que o fio viu.
-      if (atomic_load(&pedVidTam) <= 0) return;
-      if (bloqueado && (time_t)atomic_load(&pedVidMtime) == bloqueado) return;
-      bloqueado = 0;
-      atomic_store(&pedVidTam, -1L);   // atendido; o fio volta a olhar em 250 ms
-    } else if (!pedidoNovo(pedidoVideo(), &bloqueado)) return;
-  }
+  pedAuxIniciar();
+  if (atomic_load(&pedVidFioOk)) {
+    // Mesma regra de pedidoNovo, com o que o fio viu.
+    if (atomic_load(&pedVidTam) <= 0) return;
+    if (bloqueado && (time_t)atomic_load(&pedVidMtime) == bloqueado) return;
+    bloqueado = 0;
+    atomic_store(&pedVidTam, -1L);   // atendido; o fio volta a olhar em 250 ms
+  } else if (!pedidoNovo(pedidoVideo(), &bloqueado)) return;
 #else
   if (!pedidoNovo(pedidoVideo(), &bloqueado)) return;
 #endif
@@ -772,7 +827,7 @@ static void videoSeSolicitado(void) {
 
 static void capturaSeSolicitado(void) {
   static time_t bloqueado;
-  if (!pedidoNovo("/tmp/nuvio-shot-req", &bloqueado)) return;
+  if (!pedShotPronto(&bloqueado)) return;
   consomeOuBloqueia("/tmp/nuvio-shot-req", &bloqueado);
 
   // Le o DRAWABLE inteiro, nao 1920x1080 fixo: em tela retina o buffer e maior
@@ -1811,6 +1866,7 @@ int main(int argc, char **argv) {
   int    txtNQuadro = 0, piorTxtN = 0;
   int quadros = 0, janks = 0; double pior = 0;
   int playerUiPrevious = 0;
+  int janelaOculta = 0;
   SwapInt swapInt = {0};   // intervalo real entre swaps (swapint.h)
 
   // TELEMETRIA POR FASE. O quadro pior custava 22ms num alvo de 20ms e nao
@@ -1948,13 +2004,28 @@ int main(int argc, char **argv) {
           fflush(stdout);
           avisos_sinal(ev, (float)rssMB());
         }
+        if (e.window.event == SDL_WINDOWEVENT_HIDDEN || e.window.event == SDL_WINDOWEVENT_MINIMIZED) {
+          janelaOculta = 1;
+          quadroc_suspendeu(&quadroRel);
+        }
         // VOLTOU DO SEGUNDO PLANO: a reconsulta de versao vencida espera uns
         // segundos em vez de sair junto com tudo o que acorda (atualizacao.h).
         if (e.window.event == SDL_WINDOWEVENT_SHOWN ||
             e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED ||
-            e.window.event == SDL_WINDOWEVENT_RESTORED)
+            e.window.event == SDL_WINDOWEVENT_RESTORED) {
+          if (e.window.event == SDL_WINDOWEVENT_SHOWN || e.window.event == SDL_WINDOWEVENT_RESTORED) {
+            janelaOculta = 0;
+            quadroc_suspendeu(&quadroRel);
+          }
           atualizacao_retomou();
+        }
         continue;
+      }
+      if (e.type == SDL_APP_WILLENTERBACKGROUND || e.type == SDL_APP_DIDENTERBACKGROUND) {
+        janelaOculta = 1;
+        quadroc_suspendeu(&quadroRel);
+      } else if (e.type == SDL_APP_WILLENTERFOREGROUND || e.type == SDL_APP_DIDENTERFOREGROUND) {
+        janelaOculta = 0;
       }
       if (e.type == SDL_APP_WILLENTERBACKGROUND || e.type == SDL_APP_DIDENTERBACKGROUND ||
           e.type == SDL_APP_WILLENTERFOREGROUND || e.type == SDL_APP_DIDENTERFOREGROUND ||
@@ -2039,6 +2110,18 @@ int main(int argc, char **argv) {
 #endif
     texto_sistema_quadro();
     fEv = NV_DT(tEv);
+    // Janela oculta, minimizada ou em segundo plano: pausa o desenho GL para
+    // economizar CPU/GPU, mantendo eventos e pedidos auxiliares ativos.
+    if (janelaOculta && !pedShotPendente()) {
+      videoSeSolicitado();
+      quadroc_suspendeu(&quadroRel);
+#ifdef __EMSCRIPTEN__
+      nv_ceder_quadro(0);
+#else
+      SDL_Delay(50);
+#endif
+      continue;
+    }
 
     Uint32 agora = SDL_GetTicks();
     // dt VEM DO RELOGIO DE ALTA RESOLUCAO, nao de SDL_GetTicks.
@@ -2252,7 +2335,7 @@ int main(int argc, char **argv) {
     gpun_ampliar_app(resolucaoDaTv() && ajustes_ampliar_app() &&
                      (ajustes_720p() || ajustes_1080p()));
     gpun_quadro_inicio();
-    glClearColor(NV_COR_FUNDO_R, NV_COR_FUNDO_G, NV_COR_FUNDO_B, 1.0f);
+    gfx_clear_color(NV_COR_FUNDO_R, NV_COR_FUNDO_G, NV_COR_FUNDO_B, 1.0f);
     if (!nvPrimeiroQuadroFeito) arranque_etapa("primeiro glClear");
     fGlClr = NV_DT(t0);
     glClear(GL_COLOR_BUFFER_BIT);

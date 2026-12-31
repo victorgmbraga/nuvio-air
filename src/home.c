@@ -6462,8 +6462,8 @@ static void desenhaNumeral(int pos, float px, float py, float h, float vao, floa
     { float nw = (float)nu.w * e, nh = (float)nu.h * e;
       float nx = px + nw * NV_TOP10_NUM_SOB - nw;
       float ny = py + h - nh * NV_TOP10_NUM_BASE;
-      gfx_rect((GfxRect){ nx, ny, nw, nh }, nu.tex, GFX_TEXTO, 0, 0, 0, 0.0f,
-               1, 1, 1, alfa * NUM_ALFA); }
+      gfx_rect((GfxRect){ nx, ny, nw, nh }, nu.tex, GFX_TEXTO, 0, 1.0f, 0, 0.0f,
+               nu.r / 255.0f, nu.g / 255.0f, nu.b / 255.0f, alfa * NUM_ALFA); }
   }
 }
 
@@ -7057,7 +7057,7 @@ static void desenhaRankPequeno(int pos, float px, float py, float h) {
   TxtLinha ink=txt_linha(TXT_RANK,rank,16,17,20,255);
   float nx=px-12,ny=py+h-number.h-8;
   for(int dx=-2;dx<=2;dx+=2)for(int dy=-2;dy<=2;dy+=2)
-    txt_desenhar(number,nx+dx,ny+dy);
+    if (dx || dy) txt_desenhar(number,nx+dx,ny+dy);
   txt_desenhar(ink,nx,ny);
 }
 
@@ -7926,6 +7926,8 @@ static void home_desenhar_(Uint32 agora) {
   // A LUZ DO FOCO: uma varredura por foco novo, nenhuma com a tecla presa.
   float varreFoco = revela_varre(&revVarre,
                                  focoHero ? -1 : foco.fileira * 64 + foco.coluna, agora);
+  int clipFilAnt = gfx_cortar_invisiveis;
+  gfx_cortar_invisiveis = 1;
   for (int r = 0; r < (fileirasOcultas || vazioQr ? 0 : nFileiras); r++) {
     TipoFileira tipo = fileiras[r].tipo;
     // No retrato a visibilidade acompanha o recorte real, inclusive antes
@@ -7962,7 +7964,7 @@ static void home_desenhar_(Uint32 agora) {
                   ((tipo != FILEIRA_POSTER && tipo != FILEIRA_TOP10_NUM && tipo != FILEIRA_TOP10 && tipo != FILEIRA_CONTINUE && tipo != FILEIRA_POSTER_GRANDE && tipo != FILEIRA_HEROI_DIVIDIDO && tipo != FILEIRA_PALCO) &&
                    ajustes_posteres_deitados());
     int rotuloFora = temRotulo(tipo);
-    if (y < NV_TELA_H + 200 && y + NV_LEGACY_ROW_HEAD_H + lh > -200) {
+    if (y < NV_TELA_H + 48.0f && y + NV_LEGACY_ROW_HEAD_H + alturaTotalFil(r) > corte - 48.0f) {
       // `catalogTypeSuffixEnabled`. formatCatalogRowTitle (homeUtils.js:62) faz
       // `if (!showTypeSuffix) return base;` — devolve o nome capitalizado e
       // pronto. Aqui o sufixo e tirado no DESENHO e nao na descoberta, senao a
@@ -8432,6 +8434,7 @@ static void home_desenhar_(Uint32 agora) {
     } else if (tipo == FILEIRA_LINHA_TEMPO) tempoEntraEm[r] = 0;   // fora: redesenha ao voltar
     y += NV_LEGACY_ROW_HEAD_H + alturaTotalFil(r) + fileiraGap();
   }
+  gfx_cortar_invisiveis = clipFilAnt;
 
   // DEPOIS DA ULTIMA FILEIRA: o aviso de que ha mais catalogo do que caberia.
   //
@@ -8517,7 +8520,7 @@ static void home_desenhar_(Uint32 agora) {
     int primeira = -1, ultima = -1;
     float fy = topoFil - scrollY + bordaPag.x;
     for (int r = 0; r < nFileiras; r++) {
-      if (fy < NV_TELA_H + 200 && fy + NV_LEGACY_ROW_HEAD_H + alturaFil(r) > -200) {
+      if (fy < NV_TELA_H + 48.0f && fy + NV_LEGACY_ROW_HEAD_H + alturaTotalFil(r) > corte - 48.0f) {
         if (primeira < 0) primeira = r;
         ultima = r;
       }

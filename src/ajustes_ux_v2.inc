@@ -1149,7 +1149,7 @@ static void aj2DesenharGrade(float a) {
         int sec = uxIndice - 2;
         desc = sec < (int)(sizeof SECAO_AJUDA / sizeof *SECAO_AJUDA) ? SECAO_AJUDA[sec] : TELA[secIni[sec]].sub;
       }
-      float lineH = fmaxf(39.0f, (float)ajTxt(TXT_V3_SUB, desc ? desc : "").h + 2.0f);
+      float lineH = fmaxf(39.0f, (float)ajTxt(TXT_V3_SUB, "Ag").h + 2.0f);
       int maxLines = (int)floorf((fim - 64.0f - topo) / lineH);
       if (desc && maxLines > 0) ajBloco(TXT_V3_SUB, desc, c.x, topo, c.w, lineH, 0.70f, maxLines);
       // as duas teclas; so o OK quando a coluna nao comporta as duas (alemao a 100%)

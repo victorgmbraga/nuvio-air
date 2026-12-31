@@ -6433,6 +6433,42 @@ static float gCel = 72.0f;
 // O canal no ar ganha a barra na cor de realce na coluna (so na faixa, onde
 // o foco pode estar longe dele).
 static const char *gIdNoAr = "";
+// Cache de gFaixa() entre passo = 0 (superficies) e passo = 1 (logo e texto):
+// corta pela metade locks e buscas no EPG em guia_desenhar e desenharBanda.
+#define G_FAIXA_CACHE_MAX 32
+typedef struct { GCanal *c; time_t ini, fimJ; int n; EpgProg ps[16]; } GFaixaCache;
+static GFaixaCache gFaixaCache[G_FAIXA_CACHE_MAX];
+static int gFaixaCacheN, gFaixaCachePos;
+static void gFaixaCacheZerar(void) { gFaixaCacheN = 0; gFaixaCachePos = 0; }
+static int gFaixaCacheObter(GCanal *c, time_t ini, time_t fimJ, int passo, EpgProg out[16]) {
+  if (passo == 0) {
+    int n = gFaixa(c, ini, fimJ, out, 16);
+    if (n > 16) n = 16;
+    if (gFaixaCacheN < G_FAIXA_CACHE_MAX) {
+      GFaixaCache *e = &gFaixaCache[gFaixaCacheN++];
+      e->c = c; e->ini = ini; e->fimJ = fimJ; e->n = n;
+      if (n > 0) memcpy(e->ps, out, sizeof(EpgProg) * (size_t)n);
+    }
+    return n;
+  }
+  if (gFaixaCachePos < gFaixaCacheN) {
+    GFaixaCache *e = &gFaixaCache[gFaixaCachePos];
+    if (e->c == c && e->ini == ini && e->fimJ == fimJ) {
+      gFaixaCachePos++;
+      if (e->n > 0) memcpy(out, e->ps, sizeof(EpgProg) * (size_t)e->n);
+      return e->n;
+    }
+  }
+  for (int i = 0; i < gFaixaCacheN; i++) {
+    GFaixaCache *e = &gFaixaCache[i];
+    if (e->c == c && e->ini == ini && e->fimJ == fimJ) {
+      gFaixaCachePos = i + 1;
+      if (e->n > 0) memcpy(out, e->ps, sizeof(EpgProg) * (size_t)e->n);
+      return e->n;
+    }
+  }
+  { int n = gFaixa(c, ini, fimJ, out, 16); return n > 16 ? 16 : n; }
+}
 static void desenharLinhaLista(GCanal *c, float y, int focada, float a,
                                time_t agoraT, time_t ini, time_t tFoco,
                                int passo, float agoraX, GfxRect *alvo) {
@@ -6484,7 +6520,7 @@ static void desenharLinhaLista(GCanal *c, float y, int focada, float a,
 
   if (epg >= 0) {
     EpgProg ps[16];
-    int n = gFaixa(c, ini, fimJ, ps, 16), k, desenhou = 0;
+    int n = gFaixaCacheObter(c, ini, fimJ, passo, ps), k, desenhou = 0;
     if (n > 16) n = 16;
     for (k = 0; k < n; k++) {
       time_t i0 = ps[k].ini > ini ? ps[k].ini : ini;
@@ -6986,7 +7022,9 @@ static void desenharBanda(float a, Uint32 agora) {
     if (ll[k] == focoLin && cc[k] == focoCol)
       plrui_linha_foco((GfxRect){ G_AREA_X - 14.0f, y0 + (float)k * G_B_ROW - 5.0f,
                                   G_AREA_W + 28.0f, G_B_ROW - 2.0f }, 22.0f, a);
+  gFaixaCacheZerar();
   for (passo = 0; passo < 2; passo++) {
+    if (passo == 1) gFaixaCachePos = 0;
     for (k = 0; k < n; k++) {
       int foc = ll[k] == focoLin && cc[k] == focoCol;
       GfxRect alvo;
@@ -7555,7 +7593,9 @@ void guia_desenhar(Uint32 agora) {
     // Rows share the page surface and extend through the screen edges.
     desenharRegua(a, ini);
     gfx_recorte(0.0f, G_L_TOPO - 8.0f, NV_TELA_W, G_L_BASE - G_L_TOPO + 8.0f);
+    gFaixaCacheZerar();
     for (passo = 0; passo < 2; passo++) {
+      if (passo == 1) gFaixaCachePos = 0;
       float y = G_L_TOPO - rolL;
       for (l = 0; l < nLinhas(); l++) {
         int n = linhaN(l);

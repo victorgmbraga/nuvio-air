@@ -5398,9 +5398,8 @@ static void blocoLinha(LegBloco *bl, TxtEstilo est, const char *linha, int r, in
 // reticencias: uma fala longa numa linha so (comum em SRT externo, que nao
 // quebra) virava "... ele disse que…" e o resto da fala sumia. Agora a linha
 // quebra onde passa da largura, como o player do sistema faz com a legenda
-// embutida. O \n do arquivo continua sendo quebra dura. Medir cada tentativa
-// rasteriza, como em txt_bloco; o cache de linhas do text.c devolve as mesmas
-// no quadro seguinte.
+// embutida. O \n do arquivo continua sendo quebra dura. Mede cada tentativa
+// sem rasterizar (txt_largura_enfase) e rasteriza apenas as linhas finais.
 static void montarBloco(const LegendaCue *c, TxtEstilo est, int r, int g, int b, LegBloco *bl) {
   char texto[768], *linha, *salva;
   TxtFamilia fam = legfontes_caminho(0) ? TXT_FAMILIA_IMPORTADA1 : (TxtFamilia)legEstilo.familia;
@@ -5413,8 +5412,7 @@ static void montarBloco(const LegendaCue *c, TxtEstilo est, int r, int g, int b,
     char *palavra, *sp;
     for (palavra = strtok_r(linha, " ", &sp); palavra; palavra = strtok_r(NULL, " ", &sp)) {
       snprintf(tent, sizeof tent, "%s%s%s", atual, atual[0] ? " " : "", palavra);
-      if (atual[0] &&
-          txt_linha_corta_enfase(est, tent, r, g, b, 255, 1e9f, fam, enf).w > PLR_LEG_LARG) {
+      if (atual[0] && (float)txt_largura_enfase(est, tent, fam, enf) > PLR_LEG_LARG) {
         blocoLinha(bl, est, atual, r, g, b, fam, enf);
         snprintf(atual, sizeof atual, "%s", palavra);
       } else {
@@ -6015,14 +6013,36 @@ static void corpoCarregando(GfxRect r, float a, void *u) {
     }
     yy += 8.0f;
     // Ha quanto tempo esta abrindo (relogio do proprio player) e a tentativa.
-    { char el[48];
+    { const char *fmt = i18n("Abrindo há %u s");
+      const char *pu = strstr(fmt, "%u");
       unsigned sec = abrindoDesde ? (unsigned)((abrindoAgora - abrindoDesde) / 1000u) : 0u;
-      TxtLinha l;
-      snprintf(el, sizeof el, i18n("Abrindo há %u s"), sec);
-      l = txt_linha(TXT_G19M, el, 243, 242, 239, 140);
-      txt_desenhar_alpha(l, x + 6.0f, yy + 12.0f - (float)l.h * 0.5f, ae);
+      int temRtlFmt = 0;
+      for (const unsigned char *q = (const unsigned char *)fmt; *q; q++)
+        if ((*q & 0xE0) == 0xD0 && (*q == 0xD6 || *q == 0xD7 || *q == 0xD8 || *q == 0xD9 || *q == 0xDA || *q == 0xDB)) { temRtlFmt = 1; break; }
+      if (pu && !temRtlFmt) {
+        char pre[48], num[16];
+        size_t np = (size_t)(pu - fmt);
+        float px = x + 6.0f, ly;
+        if (np >= sizeof pre) np = sizeof pre - 1;
+        memcpy(pre, fmt, np); pre[np] = 0;
+        snprintf(num, sizeof num, "%u", sec);
+        TxtLinha lPre = pre[0] ? txt_linha(TXT_G19M, pre, 243, 242, 239, 140) : (TxtLinha){0};
+        TxtLinha lSuf = pu[2] ? txt_linha(TXT_G19M, pu + 2, 243, 242, 239, 140) : (TxtLinha){0};
+        float lh = lPre.h ? (float)lPre.h : (lSuf.h ? (float)lSuf.h : 22.0f);
+        ly = yy + 12.0f - lh * 0.5f;
+        if (lPre.tex) { txt_desenhar_alpha(lPre, px, ly, ae); px += (float)lPre.w; }
+        txt_glifos(TXT_G19M, num, 243, 242, 239, px, ly, ae * (140.0f / 255.0f));
+        px += txt_glifos_largura(TXT_G19M, num);
+        if (lSuf.tex) txt_desenhar_alpha(lSuf, px, ly, ae);
+      } else {
+        char el[48];
+        TxtLinha l;
+        snprintf(el, sizeof el, fmt, sec);
+        l = txt_linha(TXT_G19M, el, 243, 242, 239, 140);
+        txt_desenhar_alpha(l, x + 6.0f, yy + 12.0f - (float)l.h * 0.5f, ae);
+      }
       if (fd[0]) {
-        l = txt_linha(TXT_G19M, fd, 243, 242, 239, 140);
+        TxtLinha l = txt_linha(TXT_G19M, fd, 243, 242, 239, 140);
         txt_desenhar_alpha(l, x + w - 6.0f - (float)l.w, yy + 12.0f - (float)l.h * 0.5f, ae);
       } }
     yy += 24.0f + 14.0f;
@@ -7262,8 +7282,7 @@ static void desenharOsdCorpo(Uint32 agora, float a, float ac, const CatItem *c) 
       int i = acoes[j].id, habilitada = acoes[j].habilitada;
       float f = habilitada ? focoB[i] : 0.0f, alpha = habilitada ? af : af * 0.35f;
       const char *ic = iconeBotao(i), *rot = rotuloBotao(i);
-      TxtLinha lr = txt_linha(TXT_G21B, rot, 0, 0, 0, 255);
-      float wCheio = 22.0f + 30.0f + 12.0f + (float)lr.w + 28.0f;
+      float wCheio = 22.0f + 30.0f + 12.0f + (float)txt_largura(TXT_G21B, rot) + 28.0f;
       float w = transporteCurto ? diametro : PLR_BTN_D + (wCheio - PLR_BTN_D) * f;
       GfxRect r = { x, yRow, w, diametro }, alvo = r;
       if (toque) {
@@ -7323,26 +7342,35 @@ static void desenharOsdCorpo(Uint32 agora, float a, float ac, const CatItem *c) 
       if (cheio > 0.01f) {
         TxtEstilo estilo = transporteCurto ? TXT_G22M : TXT_ILHA_NOME;
         TxtLinha l2 = txt_linha(estilo, t2, 243, 242, 239, 128);
-        TxtLinha l1 = txt_linha(estilo, t1, 243, 242, 239, 235);
-        float xr = cx + cw - l2.w, y = cyTempo - (float)l1.h * 0.5f;
+        float w1 = txt_glifos_largura(estilo, t1);
+        float xr = cx + cw - l2.w, y = cyTempo - (float)l2.h * 0.5f;
         txt_desenhar_alpha(l2, xr, y, a * cheio);
-        txt_desenhar_alpha(l1, xr - 8.0f - l1.w, y, a * cheio);
+        txt_glifos(estilo, t1, 243, 242, 239, xr - 8.0f - w1, y, a * cheio * (235.0f / 255.0f));
 #ifdef NV_TPK
-        if (vooAtivo && !scrubbing) plrui_anel(xr - 8.0f - l1.w - 24.0f, cyTempo, 24.0f, 0, agora, a * cheio);
+        if (vooAtivo && !scrubbing) plrui_anel(xr - 8.0f - w1 - 24.0f, cyTempo, 24.0f, 0, agora, a * cheio);
 #endif
       }
       if (cheio < 0.99f) {
-        char r[32];
-        TxtLinha l1 = txt_linha(TXT_ILHA_NOME, t1, 243, 242, 239, 235), l2;
-        if (ajustes_seekr_ligado()) snprintf(r, sizeof r, "%s", d);
-        else { char f[24]; plrui_tempo(f, sizeof f, duracaoSeg - posSeg); snprintf(r, sizeof r, "\xe2\x88\x92%s", f); }
-        l2 = txt_linha(TXT_ILHA_NOME, r, 243, 242, 239, 128);
-        txt_desenhar_alpha(l1, cx, yBarra + 32.0f, a * (1.0f - cheio));
+        float w1 = txt_glifos_largura(TXT_ILHA_NOME, t1);
+        txt_glifos(TXT_ILHA_NOME, t1, 243, 242, 239, cx, yBarra + 32.0f, a * (1.0f - cheio) * (235.0f / 255.0f));
+        if (ajustes_seekr_ligado()) {
+          TxtLinha l2 = txt_linha(TXT_ILHA_NOME, d, 243, 242, 239, 128);
 #ifdef NV_TPK
-        if (vooAtivo && !scrubbing)
-          plrui_anel(cx + l1.w + 26.0f, yBarra + 32.0f + l1.h * 0.5f, 24.0f, 0, agora, a * (1.0f - cheio));
+          if (vooAtivo && !scrubbing)
+            plrui_anel(cx + w1 + 26.0f, yBarra + 32.0f + l2.h * 0.5f, 24.0f, 0, agora, a * (1.0f - cheio));
 #endif
-        txt_desenhar_alpha(l2, cx + cw - l2.w, yBarra + 32.0f, a * (1.0f - cheio));
+          txt_desenhar_alpha(l2, cx + cw - l2.w, yBarra + 32.0f, a * (1.0f - cheio));
+        } else {
+          char r[32], f[24];
+          plrui_tempo(f, sizeof f, duracaoSeg - posSeg);
+          snprintf(r, sizeof r, "\xe2\x88\x92%s", f);
+          float w2 = txt_glifos_largura(TXT_ILHA_NOME, r);
+#ifdef NV_TPK
+          if (vooAtivo && !scrubbing)
+            plrui_anel(cx + w1 + 26.0f, yBarra + 32.0f + 14.0f, 24.0f, 0, agora, a * (1.0f - cheio));
+#endif
+          txt_glifos(TXT_ILHA_NOME, r, 243, 242, 239, cx + cw - w2, yBarra + 32.0f, a * (1.0f - cheio) * (128.0f / 255.0f));
+        }
       }
     }
   }

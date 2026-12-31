@@ -164,29 +164,44 @@ float plrui_kicker(const char *s, float x, float y, int r, int g, int b, float a
 }
 
 #define KBD_H   30.0f
+#define DICAS_CACHE_MAX 12
 static float dicas(const char *const *teclas, const char *const *rotulos, int n,
                    float x, float yc, int alinhaDir, float a, int video) {
-  float tot = 0.0f, xx;
-  int i, pass;
-  for (pass = 0; pass < 2; pass++) {
-    xx = pass == 0 ? 0.0f : (alinhaDir ? x - tot : x);
-    for (i = 0; i < n; i++) {
+  TxtLinha ks[DICAS_CACHE_MAX], ls[DICAS_CACHE_MAX];
+  float kws[DICAS_CACHE_MAX], tot = 0.0f, xx = 0.0f;
+  int i, usarCache = n <= DICAS_CACHE_MAX;
+  // Pass 0: mede largura total (e guarda TxtLinha quando vai desenhar).
+  for (i = 0; i < n; i++) {
+    float kw, lw;
+    if (x < 0.0f || a <= 0.0f) {
+      kw = (float)txt_largura(TXT_G14B, teclas[i]) + 18.0f;
+      lw = (float)txt_largura(TXT_ILHA_APOIO, rotulos[i]);
+    } else {
       TxtLinha k = txt_linha(TXT_G14B, teclas[i], 209, 207, 204, 255);
       TxtLinha l = txt_linha(TXT_ILHA_APOIO, rotulos[i], 128, 128, 126, 255);
-      float kw = (float)k.w + 18.0f;
-      if (kw < 34.0f) kw = 34.0f;
-      if (pass == 1 && x >= 0.0f) {
-        GfxRect kr = { xx, yc - KBD_H * 0.5f, kw, KBD_H };
-        if (ajustes_vidro()) gfx_cor(kr, 0.5f, 1, 1, 1, 0.09f * a);
-        else if (video) gfx_cor(kr, 0.5f, 0.082f, 0.086f, 0.102f,
-                                (0.30f + 0.45f * ajustes_vidro_opacidade()) * a);
-        else gfx_cor(kr, 0.5f, 0.141f, 0.149f, 0.173f, a);
-        txt_desenhar_alpha(k, xx + (kw - (float)k.w) * 0.5f, yc - (float)k.h * 0.5f, a);
-        txt_desenhar_alpha(l, xx + kw + 9.0f, yc - (float)l.h * 0.5f, a);
-      }
-      xx += kw + 9.0f + (float)l.w + (i + 1 < n ? 22.0f : 0.0f);
+      kw = (float)k.w + 18.0f;
+      lw = (float)l.w;
+      if (usarCache) { ks[i] = k; ls[i] = l; kws[i] = kw < 34.0f ? 34.0f : kw; }
     }
-    if (pass == 0) tot = xx;
+    if (kw < 34.0f) kw = 34.0f;
+    xx += kw + 9.0f + lw + (i + 1 < n ? 22.0f : 0.0f);
+  }
+  tot = xx;
+  if (x < 0.0f || a <= 0.0f) return tot;
+  // Pass 1: desenha reutilizando os TxtLinha medidos no pass 0.
+  xx = alinhaDir ? x - tot : x;
+  for (i = 0; i < n; i++) {
+    TxtLinha k = usarCache ? ks[i] : txt_linha(TXT_G14B, teclas[i], 209, 207, 204, 255);
+    TxtLinha l = usarCache ? ls[i] : txt_linha(TXT_ILHA_APOIO, rotulos[i], 128, 128, 126, 255);
+    float kw = usarCache ? kws[i] : ((float)k.w + 18.0f < 34.0f ? 34.0f : (float)k.w + 18.0f);
+    GfxRect kr = { xx, yc - KBD_H * 0.5f, kw, KBD_H };
+    if (ajustes_vidro()) gfx_cor(kr, 0.5f, 1, 1, 1, 0.09f * a);
+    else if (video) gfx_cor(kr, 0.5f, 0.082f, 0.086f, 0.102f,
+                            (0.30f + 0.45f * ajustes_vidro_opacidade()) * a);
+    else gfx_cor(kr, 0.5f, 0.141f, 0.149f, 0.173f, a);
+    txt_desenhar_alpha(k, xx + (kw - (float)k.w) * 0.5f, yc - (float)k.h * 0.5f, a);
+    txt_desenhar_alpha(l, xx + kw + 9.0f, yc - (float)l.h * 0.5f, a);
+    xx += kw + 9.0f + (float)l.w + (i + 1 < n ? 22.0f : 0.0f);
   }
   return tot;
 }
