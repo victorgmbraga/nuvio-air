@@ -8,6 +8,7 @@
 #include <ctype.h>
 #include <math.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -924,10 +925,34 @@ static void publicar(const PedidoLista *pd, const PartesLista *l) {
 // Uma leitura de rede por vez: quem chega durante uma leitura espera e usa o
 // que ela trouxe.
 #define LISTA_VALIDADE_MS 120000u
-typedef struct { char *corpo; int st; unsigned em, conta; int fresco, renovar; } ListaCache;
+typedef struct {
+  atomic_int refs;
+  char *dados;
+} ListaCorpo;
+typedef struct { ListaCorpo *corpo; int st; unsigned em, conta; int fresco, renovar; } ListaCache;
 static ListaCache lcache[2];
 static pthread_mutex_t lcTrava = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t lcRede = PTHREAD_MUTEX_INITIALIZER;
+
+static ListaCorpo *listaCriar(char *dados) {
+  ListaCorpo *c;
+  if (!dados) return NULL;
+  c = malloc(sizeof *c);
+  if (!c) { free(dados); return NULL; }
+  atomic_init(&c->refs, 1);
+  c->dados = dados;
+  return c;
+}
+static ListaCorpo *listaReter(ListaCorpo *c) {
+  if (c) atomic_fetch_add(&c->refs, 1);
+  return c;
+}
+static void listaSoltar(ListaCorpo *c) {
+  if (c && atomic_fetch_sub(&c->refs, 1) == 1) {
+    free(c->dados);
+    free(c);
+  }
+}
 
 static unsigned msAgora(void) {
   struct timespec ts;
@@ -937,16 +962,17 @@ static unsigned msAgora(void) {
 // Fresca da memoria so com menos de 10 s (dono, 16/10, log 19: uma lista
 // vazia lida logo depois de esvaziar a conta respondia "nao achou em 0 ms").
 #define LISTA_FRESCA_MS 10000u
-static char *copiaCache(ListaCache *c, int fresco, int *st) {
+static ListaCorpo *copiaCache(ListaCache *c, int fresco, int *st) {
   if (c->conta != debrid_tb_geracao() || !c->corpo || msAgora() - c->em >= LISTA_VALIDADE_MS || (fresco && (!c->fresco || msAgora() - c->em >= LISTA_FRESCA_MS)))
     return NULL;
   if (st) *st = c->st;
-  return strdup(c->corpo);
+  return listaReter(c->corpo);
 }
 // *origem: 1 = da memoria, 0 = da rede. So a PRIMEIRA pagina (os itens mais
 // novos, onde esta o que se tocou agora) fica na memoria; as outras vem da
 // rede e saem quando a busca acaba.
-static char *listaConta(int usenet, int pagina, int fresco, int *st, int *origem) {
+static ListaCorpo *listaConta(int usenet, int pagina, int fresco, int *st, int *origem) {
+  ListaCorpo *lc;
   char *r;
   int s = 0;
   unsigned t0 = msAgora();
@@ -954,9 +980,9 @@ static char *listaConta(int usenet, int pagina, int fresco, int *st, int *origem
   pthread_mutex_lock(&lcRede);
   pthread_mutex_lock(&lcTrava);
   if (pagina == 0 && lcache[usenet].renovar) fresco = 1;
-  r = pagina == 0 ? copiaCache(&lcache[usenet], fresco, st) : NULL;
+  lc = pagina == 0 ? copiaCache(&lcache[usenet], fresco, st) : NULL;
   pthread_mutex_unlock(&lcTrava);
-  if (r) { pthread_mutex_unlock(&lcRede); return r; }
+  if (lc) { pthread_mutex_unlock(&lcRede); return lc; }
   if (origem) *origem = 0;
   unsigned conta = debrid_tb_geracao();
   r = debrid_tb_mylist(usenet, 0, pagina, fresco, &s);
@@ -965,30 +991,28 @@ static char *listaConta(int usenet, int pagina, int fresco, int *st, int *origem
   printf("[partes] TorBox %s list page %d (%s): HTTP %d, %u KB in %u ms\n", usenet ? "usenet" : "torrent",
          pagina + 1, fresco ? "fresh" : "TorBox cache", s, r ? (unsigned)(strlen(r) / 1024) : 0u, msAgora() - t0);
   fflush(stdout);
-  if (r && s >= 200 && s < 300 && pagina == 0) {
-    char *c = strdup(r);
+  lc = listaCriar(r);
+  if (lc && s >= 200 && s < 300 && pagina == 0) {
     pthread_mutex_lock(&lcTrava);
-    if (c) {
-      free(lcache[usenet].corpo);
-      lcache[usenet].corpo = c; lcache[usenet].st = s;
-      lcache[usenet].em = msAgora(); lcache[usenet].fresco = fresco;
-      lcache[usenet].conta = conta; lcache[usenet].renovar = 0;
-    }
+    listaSoltar(lcache[usenet].corpo);
+    lcache[usenet].corpo = listaReter(lc); lcache[usenet].st = s;
+    lcache[usenet].em = msAgora(); lcache[usenet].fresco = fresco;
+    lcache[usenet].conta = conta; lcache[usenet].renovar = 0;
     pthread_mutex_unlock(&lcTrava);
   }
   pthread_mutex_unlock(&lcRede);
-  return r;
+  return lc;
 }
 static void listaEsquecer(void) {
   pthread_mutex_lock(&lcTrava);
-  for (int i = 0; i < 2; i++) { free(lcache[i].corpo); memset(&lcache[i], 0, sizeof lcache[i]); }
+  for (int i = 0; i < 2; i++) { listaSoltar(lcache[i].corpo); memset(&lcache[i], 0, sizeof lcache[i]); }
   pthread_mutex_unlock(&lcTrava);
 }
 
 static void *fioAquecer(void *u) {
   int st = 0;
   (void)u;
-  free(listaConta(0, 0, 0, &st, NULL));
+  listaSoltar(listaConta(0, 0, 0, &st, NULL));
   return NULL;
 }
 void partes_aquecer(void) {
@@ -1082,11 +1106,11 @@ static void *fioLista(void *u) {
   // fonte e o segurar responde na hora; nao achou, o segurar faz a busca toda.
   if (pd->cedo) {
     int st = 0;
-    char *r;
+    ListaCorpo *rc;
     pthread_mutex_lock(&lcTrava);
-    r = copiaCache(&lcache[0], 0, &st);
+    rc = copiaCache(&lcache[0], 0, &st);
     pthread_mutex_unlock(&lcTrava);
-    if (r) {
+    if (rc) {
       if (pd->hash[0] && strlen(pd->hash) == 40) {
         for (int i = 0; i < 40; i++) hashes[0][i] = (char)tolower((unsigned char)pd->hash[i]);
         hashes[0][40] = 0;
@@ -1094,11 +1118,11 @@ static void *fioLista(void *u) {
       }
       nh += partes_hashes_texto(pd->url, hashes + nh, 9 - nh);
       // So o hash responde cedo: o resto precisa das copias (busca inteira).
-      if (partes_achar_t(r, 0, hashes, nh, confiavel, pd->arquivo, pd->bytes, pd->titulo, &l, NULL) && l.exato) {
+      if (partes_achar_t(rc->dados, 0, hashes, nh, confiavel, pd->arquivo, pd->bytes, pd->titulo, &l, NULL) && l.exato) {
         l.estado = PARTES_PRONTO;
         publicar(pd, &l);
       }
-      free(r);
+      listaSoltar(rc);
     }
     goto fim;
   }
@@ -1116,6 +1140,7 @@ static void *fioLista(void *u) {
     int achou = 0, st = 0, mem = 0, fresco0 = 0, itens = 0, paginas = 0, pelaLista = 0;
     uint64_t bytes = pd->bytes;
     char *r;
+    ListaCorpo *rc;
     cop.nCopias = 0;
     // 1) os torrents da conta, pagina por pagina (MEDIDO na TV, 16/10: a
     //    primeira pagina de uma conta com mais de 1000 itens nao tinha o pacote
@@ -1124,25 +1149,25 @@ static void *fioLista(void *u) {
     //    nome do arquivo, tamanho exato; e as copias do titulo para a escolha.
     for (int pg = 0; pg < 10 && !achou; pg++) {
       int m = 0;
-      r = listaConta(0, pg, 0, &st, &m);
+      rc = listaConta(0, pg, 0, &st, &m);
       if (pg == 0) mem = m;
       itens = 0;
-      if (r) achou = partes_achar_t(r, 0, hashes, nh, confiavel, pd->arquivo, bytes, pd->titulo, &l, &itens);
-      if (r && (!achou || !l.exato) && temLembrado && acharLembrado(r, lembrado, pd, bytes, &l)) achou = 1;
-      if (r && !achou) partes_copias(r, pd->titulo, pd->arquivo, bytes, pd->texto, &cop);
-      free(r);
+      if (rc) achou = partes_achar_t(rc->dados, 0, hashes, nh, confiavel, pd->arquivo, bytes, pd->titulo, &l, &itens);
+      if (rc && (!achou || !l.exato) && temLembrado && acharLembrado(rc->dados, lembrado, pd, bytes, &l)) achou = 1;
+      if (rc && !achou) partes_copias(rc->dados, pd->titulo, pd->arquivo, bytes, pd->texto, &cop);
+      listaSoltar(rc);
       paginas++;
-      if (!r || itens < DEBRID_TB_PAGINA) break;
+      if (!rc || itens < DEBRID_TB_PAGINA) break;
     }
     // 2) a de torrents FRESCA: o addon pode ter posto o torrent na conta agora
     //    (a copia em cache do TorBox atrasa). Os novos ficam na primeira pagina.
     if (!achou) {
       fresco0 = 1;
-      r = listaConta(0, 0, 1, &st, NULL);
-      if (r) achou = partes_achar_t(r, 0, hashes, nh, confiavel, pd->arquivo, bytes, pd->titulo, &l, NULL);
-      if (r && (!achou || !l.exato) && temLembrado && acharLembrado(r, lembrado, pd, bytes, &l)) achou = 1;
-      if (r && !achou) partes_copias(r, pd->titulo, pd->arquivo, bytes, pd->texto, &cop);
-      free(r);
+      rc = listaConta(0, 0, 1, &st, NULL);
+      if (rc) achou = partes_achar_t(rc->dados, 0, hashes, nh, confiavel, pd->arquivo, bytes, pd->titulo, &l, NULL);
+      if (rc && (!achou || !l.exato) && temLembrado && acharLembrado(rc->dados, lembrado, pd, bytes, &l)) achou = 1;
+      if (rc && !achou) partes_copias(rc->dados, pd->titulo, pd->arquivo, bytes, pd->texto, &cop);
+      listaSoltar(rc);
     }
     // 3) fora da conta: com um hash (do addon, ou o do link, que o NMR poe no
     //    caminho), o TorBox poe o torrent na conta SO se ele ja estiver em cache.
@@ -1184,10 +1209,10 @@ static void *fioLista(void *u) {
         for (int t = 0; t < 3 && !achou; t++) {
           usleep(espera[t] * 1000u);
           listaEsquecer();
-          r = listaConta(0, 0, 1, &st, NULL);
-          if (r) achou = partes_achar_t(r, 0, hashes, nh, confiavel, pd->arquivo, bytes, pd->titulo, &l, NULL);
-          if (r && !achou && t == 2) partes_copias(r, pd->titulo, pd->arquivo, bytes, pd->texto, &cop);
-          free(r);
+          rc = listaConta(0, 0, 1, &st, NULL);
+          if (rc) achou = partes_achar_t(rc->dados, 0, hashes, nh, confiavel, pd->arquivo, bytes, pd->titulo, &l, NULL);
+          if (rc && !achou && t == 2) partes_copias(rc->dados, pd->titulo, pd->arquivo, bytes, pd->texto, &cop);
+          listaSoltar(rc);
         }
         if (achou) {
           pelaLista = 1;
@@ -1506,7 +1531,7 @@ static void airlockNaMemoria(int usenet, int item, int ligar) {
   pthread_mutex_unlock(&trava);
   pthread_mutex_lock(&lcRede);
   pthread_mutex_lock(&lcTrava);
-  free(lcache[usenet].corpo);
+  listaSoltar(lcache[usenet].corpo);
   memset(&lcache[usenet], 0, sizeof lcache[usenet]);
   lcache[usenet].renovar = 1;
   pthread_mutex_unlock(&lcTrava);

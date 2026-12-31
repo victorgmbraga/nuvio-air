@@ -44,6 +44,14 @@ static int scanLstat(const char *path, struct stat *st) {
 #undef stat
 #undef lstat
 
+static int usbScanSincrono(void) {
+  p2pmotor_usb_presente();
+  pthread_mutex_lock(&usbSnapTrava);
+  while (usbEscaneando) pthread_cond_wait(&usbScanCond, &usbSnapTrava);
+  pthread_mutex_unlock(&usbSnapTrava);
+  return p2pmotor_usb_presente();
+}
+
 int main(int argc, char **argv) {
   char base[780], cache[820], det[64];
   assert(argc == 3);
@@ -66,7 +74,7 @@ int main(int argc, char **argv) {
     assert(dup2(fileno(log), STDOUT_FILENO) >= 0);
     for (unsigned i = 0; i < 2; i++) {
       usbQuando = 0; // Force another scan, rather than testing the 2 s cache.
-      assert(!p2pmotor_usb_presente());
+      assert(!usbScanSincrono());
     }
     fflush(stdout);
     assert(dup2(saved, STDOUT_FILENO) >= 0);
@@ -87,11 +95,11 @@ int main(int argc, char **argv) {
     assert(p2pmotor_usb_motivo() == P2PM_USB_READONLY);
     probeErrno = EACCES;
     usbQuando = 0;
-    assert(!p2pmotor_usb_presente());
+    assert(!usbScanSincrono());
     assert(p2pmotor_usb_motivo() == P2PM_USB_READONLY);
     probeErrno = 0;
     usbQuando = 0;
-    assert(p2pmotor_usb_presente());
+    assert(usbScanSincrono());
     assert(p2pmotor_usb_motivo() == P2PM_USB_NONE);
     assert(!existe(cache));
     DIR *d = opendir(mounted); assert(d);
@@ -203,7 +211,7 @@ int main(int argc, char **argv) {
     assert(mkdir(mounted, 0755) == 0);
     assert(chmod(base, 0555) == 0);
     usleep(2100000);
-    if (!strcmp(argv[2], "retry-ui")) assert(p2pmotor_usb_presente());
+    if (!strcmp(argv[2], "retry-ui")) assert(usbScanSincrono());
     assert(p2pmotor_resumo(det, sizeof det) == P2P_OK);
     assert(existe(cache));
   }

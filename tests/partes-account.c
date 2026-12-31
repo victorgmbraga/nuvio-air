@@ -43,19 +43,21 @@ char *rede_baixar_trecho64_final(const char *u, const char *h, int64_t a, int64_
 }
 int main(void) {
   int st = 0;
-  char *r = listaConta(0, 0, 0, &st, NULL);
-  assert(r && requests == 1); free(r);
-  r = listaConta(0, 0, 0, &st, NULL);
-  assert(r && requests == 1); free(r);
+  ListaCorpo *r = listaConta(0, 0, 0, &st, NULL);
+  assert(r && requests == 1);
+  ListaCorpo *r2 = listaConta(0, 0, 0, &st, NULL);
+  assert(r2 && r2 == r && r2->dados == r->dados && requests == 1);
+  listaSoltar(r);
+  listaSoltar(r2);
   account++;
   r = listaConta(0, 0, 0, &st, NULL);
-  assert(r && requests == 2); free(r);
-  puts("PASS account/key change bypasses account-list cache");
+  assert(r && requests == 2); listaSoltar(r);
+  puts("PASS account/key change bypasses account-list cache (zero-copy refcount)");
   airlockNaMemoria(0, 42, 1);
   r = listaConta(0, 0, 0, &st, NULL);
-  assert(r && requests == 3 && lastFresh == 1); free(r);
+  assert(r && requests == 3 && lastFresh == 1); listaSoltar(r);
   r = listaConta(0, 0, 0, &st, NULL);
-  assert(r && requests == 3); free(r);
+  assert(r && requests == 3); listaSoltar(r);
   puts("PASS Airlock edit bypasses server cache once, then reuses the fresh list");
 
   static Stream source;
@@ -82,7 +84,7 @@ int main(void) {
   switchDuringRequest = 0;
   int before = requests;
   r = listaConta(0, 0, 0, &st, NULL);
-  assert(r && requests == before + 1); free(r);
+  assert(r && requests == before + 1); listaSoltar(r);
   listaEsquecer();
   puts("PASS account switch during network rejects response and cache publication");
   paginated = 1;

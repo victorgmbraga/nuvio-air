@@ -71,6 +71,17 @@ static int someAte(const char *p, unsigned ms) {
   return 0;
 }
 
+// Espera ate `ms` pelo scan USB assincrono devolver `esperado`.
+static int usbPresenteAte(int esperado, unsigned ms) {
+  unsigned esperou = 0;
+  while (esperou < ms) {
+    if (p2pmotor_usb_presente() == esperado) return 1;
+    usleep(10000);
+    esperou += 10;
+  }
+  return p2pmotor_usb_presente() == esperado;
+}
+
 int main(int argc, char **argv) {
   char mnt[700], vol[760], ro[760], det[64];
   assert(argc > 2);
@@ -87,7 +98,7 @@ int main(int argc, char **argv) {
   p2pmotor_definir_usb(1);
 
   // 1. volume gravavel escolhido; o somente-leitura nao ganha p2p/ de lixo.
-  assert(p2pmotor_usb_presente());
+  assert(usbPresenteAte(1, 2000));
   assert(!existe(strcat(strcpy((char[760]){0}, ro), "/p2p")));
 
   // 2. a raiz escolhida foi lembrada e o resumo mede statvfs na mae dela.
@@ -158,7 +169,8 @@ int main(int argc, char **argv) {
     int i;
     snprintf(vaz, sizeof vaz, "%s/vazio", mnt);
     p2pmotor_teste_usb_base(vaz);
-    assert(!p2pmotor_usb_presente());           // mede e lembra "nao"
+    assert(!p2pmotor_usb_presente());           // dispara scan e lembra "nao"
+    usleep(100000);                             // deixa o scan assincrono concluir
     mkdir(vaz, 0755);
     snprintf(v2, sizeof v2, "%s/vol2", vaz);
     mkdir(v2, 0755);                           // agora ha volume gravavel
@@ -214,7 +226,7 @@ int main(int argc, char **argv) {
     fp = fopen(marca, "w"); assert(fp); fclose(fp);
     p2pmotor_teste_usb_base(base);
     p2pmotor_definir_usb(1);
-    assert(p2pmotor_usb_presente());
+    assert(usbPresenteAte(1, 2000));
     assert(p2pmotor_resumo(marca, sizeof marca) == P2P_OK);
     snprintf(marca, sizeof marca, "%s/.nuvio", oldp);
     assert(!existe(marca));
@@ -255,7 +267,7 @@ int main(int argc, char **argv) {
     assert(mkdir(user, 0755) == 0);
     p2pmotor_teste_usb_base(base);
     p2pmotor_definir_usb(1);
-    assert(p2pmotor_usb_presente());
+    assert(usbPresenteAte(1, 2000));
     p2pmotor_definir_usb(0);
     assert(!someAte(user, 500));
     assert(rmdir(user) == 0);
@@ -275,7 +287,7 @@ int main(int argc, char **argv) {
       fputs("preserve\n", fp); fclose(fp);
       if (link) assert(symlink(target, probe) == 0);
       p2pmotor_teste_usb_base(base);
-      assert(p2pmotor_usb_presente());
+      assert(usbPresenteAte(1, 2000));
       fp = fopen(probe, "r"); assert(fp);
       assert(fgets(contents, sizeof contents, fp)); fclose(fp);
       assert(!strcmp(contents, "preserve\n"));

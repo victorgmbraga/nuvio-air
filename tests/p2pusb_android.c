@@ -106,6 +106,7 @@ int main(int argc, char **argv) {
   p2pmotor_definir_limite_mb(8192); // Large files must reach the filesystem guard.
   p2pmotor_teste_usb_android(lista, mounts);
   p2pmotor_definir_usb(1);
+  for (int i = 0; i < 200 && !p2pmotor_usb_presente(); i++) usleep(10000);
   assert(p2pmotor_usb_presente());
   assert(p2pmotor_resumo(det, sizeof det) == P2P_OK);
   snprintf(p, sizeof p, "%s/p2p", usb);

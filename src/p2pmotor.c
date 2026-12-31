@@ -68,11 +68,16 @@ static char raizInjetada[600];
 // I/O curto com a trava presa; quem espera e a sonda da UI, nunca o motor.
 static _Atomic int usbPreferido;
 static pthread_mutex_t usbTrava = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t usbSnapTrava = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t usbScanCond = PTHREAD_COND_INITIALIZER;
 static char usbRaiz[600];        // <usb>/p2p escolhida; "" = nenhuma
 static struct stat usbVolume;    // identity of the allocated mount root
 static int usbResolvido;         // scan ja rodou nesta configuracao
 static _Atomic int usbTem;       // resposta cacheada de usb_presente
 static double usbQuando;         // quando o cache acima foi medido
+static int usbEscaneando;        // fio worker de scan USB em curso
+static unsigned usbGen;          // sobe quando a configuracao/base USB muda
+static P2pmUsbInfo usbInfoMemo;  // snapshot pronto para p2pmotor_usb_info (UI)
 static char usbExtra[600];
 #define USB_MAX_VISTOS 64
 #define USB_DONO ".nuvio"   // marca: so apaga p2p/ que a gente criou
@@ -549,16 +554,22 @@ static int usbCacheValido(void) {
 // chamada re-sondava e um pendrive arrancado no meio da sessao trocava a raiz
 // em silencio. Raiz lembrada que sumiu (access falha): re-sonda uma vez e,
 // nao achando, cai para o interno — a promessa do ajuste.
+static void usbMontarInfo(P2pmUsbInfo *o, int presente);
 static int pastas(char *raiz, unsigned nr, char *mae, unsigned nm, int *fat) {
   if (fat) *fat = 0;
   if (!raizInjetada[0] && ajustes_p2p_ligado() && atomic_load(&usbPreferido)) {
     int ok;
+    double q;
     pthread_mutex_lock(&usbTrava);
     if (usbResolvido && usbRaiz[0] && !usbCacheValido()) {
       usbRaiz[0] = 0;
       usbResolvido = 0;
     }
-    if (!usbResolvido || (!usbRaiz[0] && agora() - usbQuando >= 2.0)) {
+    pthread_mutex_lock(&usbSnapTrava);
+    q = usbQuando;
+    pthread_mutex_unlock(&usbSnapTrava);
+    if (!usbResolvido || (!usbRaiz[0] && agora() - q >= 2.0)) {
+      P2pmUsbInfo info;
       usbResolvido = 1;
       if (usbEscanear(raiz, nr, 1)) {
         char volume[640];
@@ -566,8 +577,12 @@ static int pastas(char *raiz, unsigned nr, char *mae, unsigned nm, int *fat) {
         snprintf(volume, sizeof volume, "%s/..", usbRaiz);
         if (stat(volume, &usbVolume) != 0 || !usbCacheValido()) usbRaiz[0] = 0;
       } else usbRaiz[0] = 0;
+      usbMontarInfo(&info, usbRaiz[0] != 0);
+      pthread_mutex_lock(&usbSnapTrava);
       atomic_store(&usbTem, usbRaiz[0] != 0);
+      usbInfoMemo = info;
       usbQuando = agora();
+      pthread_mutex_unlock(&usbSnapTrava);
     }
     if (usbRaiz[0]) {
       snprintf(raiz, nr, "%s", usbRaiz);
@@ -629,33 +644,77 @@ void p2pmotor_definir_usb(int usar) {
   snprintf(velha, sizeof velha, "%s", usbResolvido && usbCacheValido() ? usbRaiz : "");
   usbRaiz[0] = 0;
   usbResolvido = 0;
+  pthread_mutex_lock(&usbSnapTrava);
   atomic_store(&usbTem, 0);
+  memset(&usbInfoMemo, 0, sizeof usbInfoMemo);
   usbQuando = 0;
+  usbGen++;
+  pthread_mutex_unlock(&usbSnapTrava);
   pthread_mutex_unlock(&usbTrava);
   if (velha[0] && usbENossa(velha)) sobraAgendar(velha);
 }
 
-int p2pmotor_usb_presente(void) {
-  char tmp[600];
-  int r;
-  if (!ajustes_p2p_ligado()) return 0;
-  pthread_mutex_lock(&usbTrava);
-  // A UI pergunta a cada quadro: resposta vale por ~2 s. O scan daqui NAO
-  // cria pasta (criar=0): espiar nao pode sujar o pendrive de ninguem.
-  if (agora() - usbQuando >= 2.0) {
-    if (usbResolvido && usbRaiz[0] && !usbCacheValido()) { usbRaiz[0] = 0; usbResolvido = 0; }
-    if (!usbResolvido || !usbRaiz[0]) {
-      usbResolvido = 0;
-      // Presence alone does not authorize allocation of the cached path.
-      if (usbEscanear(tmp, sizeof tmp, 0)) snprintf(usbRaiz, sizeof usbRaiz, "%s", tmp);
-      else usbRaiz[0] = 0;
+static void *fioUsbScan(void *unused) {
+  (void)unused;
+  for (;;) {
+    char tmp[600];
+    P2pmUsbInfo info;
+    unsigned gen;
+    int presente;
+    pthread_mutex_lock(&usbTrava);
+    pthread_mutex_lock(&usbSnapTrava);
+    gen = usbGen;
+    pthread_mutex_unlock(&usbSnapTrava);
+    if (!ajustes_p2p_ligado()) {
+      memset(&info, 0, sizeof info);
+      info.motivo = P2PM_USB_DISABLED;
+      presente = 0;
+    } else {
+      if (usbResolvido && usbRaiz[0] && !usbCacheValido()) { usbRaiz[0] = 0; usbResolvido = 0; }
+      if (!usbResolvido || !usbRaiz[0]) {
+        usbResolvido = 0;
+        // Presence alone does not authorize allocation of the cached path.
+        if (usbEscanear(tmp, sizeof tmp, 0)) snprintf(usbRaiz, sizeof usbRaiz, "%s", tmp);
+        else usbRaiz[0] = 0;
+      }
+      presente = usbRaiz[0] != 0;
+      usbMontarInfo(&info, presente);
     }
-    atomic_store(&usbTem, usbRaiz[0] != 0);
+    pthread_mutex_lock(&usbSnapTrava);
+    if (gen != usbGen) {
+      pthread_mutex_unlock(&usbSnapTrava);
+      pthread_mutex_unlock(&usbTrava);
+      continue;
+    }
+    atomic_store(&usbTem, presente);
+    usbInfoMemo = info;
     usbQuando = agora();
+    usbEscaneando = 0;
+    pthread_cond_broadcast(&usbScanCond);
+    pthread_mutex_unlock(&usbSnapTrava);
+    pthread_mutex_unlock(&usbTrava);
+    break;
   }
-  r = atomic_load(&usbTem);
-  pthread_mutex_unlock(&usbTrava);
-  return r;
+  return NULL;
+}
+
+static void usbDispararScan(void) {
+  pthread_t t;
+  pthread_mutex_lock(&usbSnapTrava);
+  // A UI pergunta a cada quadro: dispara o scan assincrono quando o TTL de 2 s
+  // vence e devolve imediatamente o ultimo snapshot cacheado, sem bloquear.
+  if (!usbEscaneando && agora() - usbQuando >= 2.0) {
+    usbEscaneando = 1;
+    if (pthread_create(&t, NULL, fioUsbScan, NULL) == 0) pthread_detach(t);
+    else usbEscaneando = 0;
+  }
+  pthread_mutex_unlock(&usbSnapTrava);
+}
+
+int p2pmotor_usb_presente(void) {
+  if (!ajustes_p2p_ligado()) return 0;
+  usbDispararScan();
+  return atomic_load(&usbTem);
 }
 
 P2pmUsbMotivo p2pmotor_usb_motivo(void) {
@@ -679,21 +738,11 @@ static void usbRotulo(const char *dir, char *nome, size_t n) {
   snprintf(nome, n, "%.*s", (int)(fim - p), p);
 }
 
-// What the USB cache modal shows. Refreshed at most every 2 s: the cache walk
-// and /proc/mounts read are I/O, and the UI asks every frame. No writes.
-void p2pmotor_usb_info(P2pmUsbInfo *o) {
-  static P2pmUsbInfo memo;
-  static double quando = -10.0;
+// Monta o snapshot do modal USB fora da UI thread (sob usbTrava).
+static void usbMontarInfo(P2pmUsbInfo *o, int presente) {
   char dir[700] = "";
-  int presente = p2pmotor_usb_presente();
   P2pmUsbMotivo motivo = p2pmotor_usb_motivo();
   memset(o, 0, sizeof *o);
-  pthread_mutex_lock(&usbTrava);
-  if (agora() - quando < 2.0 && (memo.estado == 1) == presente && memo.motivo == motivo) {
-    *o = memo;
-    pthread_mutex_unlock(&usbTrava);
-    return;
-  }
   o->motivo = motivo;
   if (presente && usbRaiz[0]) {
     o->estado = 1;
@@ -723,9 +772,23 @@ void p2pmotor_usb_info(P2pmUsbInfo *o) {
       o->emUso = atomic_load(&usbPreferido) != 0;
     }
   }
-  memo = *o;
-  quando = agora();
-  pthread_mutex_unlock(&usbTrava);
+}
+
+// What the USB cache modal shows. Never blocks the UI thread: triggers the
+// background USB worker when the 2 s TTL expires and returns the last snapshot.
+void p2pmotor_usb_info(P2pmUsbInfo *o) {
+  memset(o, 0, sizeof *o);
+  if (!ajustes_p2p_ligado()) { o->motivo = P2PM_USB_DISABLED; return; }
+  usbDispararScan();
+  pthread_mutex_lock(&usbSnapTrava);
+  *o = usbInfoMemo;
+  pthread_mutex_unlock(&usbSnapTrava);
+  if (o->estado == 1) {
+    o->limite = p2pmotor_teto_duro(o->livre, atomic_load(&limiteMb));
+    o->emUso = atomic_load(&usbPreferido) != 0;
+  } else if (o->estado == 0) {
+    o->motivo = p2pmotor_usb_motivo();
+  }
 }
 
 // #334: a janela fica um pouco abaixo do teto duro (a vigia para em > duro e a
@@ -1060,7 +1123,12 @@ void p2pmotor_teste_usb_android(const char *lista, const char *mounts) {
   snprintf(usbMounts, sizeof usbMounts, "%s", mounts ? mounts : "");
   usbAndroidLogado[0] = 0;
   usbResolvido = 0;
+  pthread_mutex_lock(&usbSnapTrava);
   usbQuando = 0;
+  atomic_store(&usbTem, 0);
+  memset(&usbInfoMemo, 0, sizeof usbInfoMemo);
+  usbGen++;
+  pthread_mutex_unlock(&usbSnapTrava);
   pthread_mutex_unlock(&usbTrava);
 }
 
@@ -1071,7 +1139,12 @@ unsigned p2pmotor_teste_usb_tizen(const char *dir, char *out, unsigned nout) {
   snprintf(usbTizenDir, sizeof usbTizenDir, "%s", dir);
   usbTizenLogado[0] = 0;
   usbResolvido = 0;
+  pthread_mutex_lock(&usbSnapTrava);
   usbQuando = 0;
+  atomic_store(&usbTem, 0);
+  memset(&usbInfoMemo, 0, sizeof usbInfoMemo);
+  usbGen++;
+  pthread_mutex_unlock(&usbSnapTrava);
   n = usbTodasBases("", bases);
   pthread_mutex_unlock(&usbTrava);
   out[0] = 0;
@@ -1084,7 +1157,12 @@ void p2pmotor_teste_usb_base(const char *base) {
   if (base) snprintf(usbExtra, sizeof usbExtra, "%s", base);
   else usbExtra[0] = 0;
   usbResolvido = 0;   // novo ponto de montagem: scan na proxima consulta
+  pthread_mutex_lock(&usbSnapTrava);
   usbQuando = 0;
+  atomic_store(&usbTem, 0);
+  memset(&usbInfoMemo, 0, sizeof usbInfoMemo);
+  usbGen++;
+  pthread_mutex_unlock(&usbSnapTrava);
   pthread_mutex_unlock(&usbTrava);
 }
 
