@@ -1196,6 +1196,8 @@ static _Thread_local int redeParcialOk;
 #define OPT_HEADERDATA      10029
 // CURLOPT_MAXCONNECTS: tamanho do cache de conexoes do handle. Ver pegarHandle.
 #define OPT_MAXCONNECTS        71
+#define OPT_FRESH_CONNECT      74
+#define OPT_MAXAGE_CONN       288
 // Prazos em milissegundos (7.16.2+), para a segunda tentativa caber no que
 // sobrou do prazo do pedido. Ver rede_baixar_interno2.
 #define OPT_TIMEOUT_MS        155
@@ -1283,7 +1285,6 @@ static int   (*curl_getinfo)(void *, int, ...);
 static void  (*curl_reset)(void *);
 static time_t (*curl_getdate_fn)(const char *, const time_t *);
 
-#ifdef NV_TPK
 static void *dnsShare;
 static pthread_mutex_t dnsTrava = PTHREAD_MUTEX_INITIALIZER;
 static void dnsLock(void *c, int data, int access, void *arg) {
@@ -1305,6 +1306,7 @@ static void prepararDns(void *h, const char *ares) {
      nameserver order, dual-stack and explicit operator RES_OPTIONS. */
   if (ares && !strncmp(ares, "1.17.", 5))
     setenv("RES_OPTIONS", "retrans:250 retry:2", 0);
+  if (dnsShare) return;
   *(void **)(&init) = dlsym(h, "curl_share_init");
   *(void **)(&option) = dlsym(h, "curl_share_setopt");
   *(void **)(&cleanup) = dlsym(h, "curl_share_cleanup");
@@ -1317,7 +1319,6 @@ static void prepararDns(void *h, const char *ares) {
   }
   dnsShare = s;
 }
-#endif
 
 // Chamado depois da repeticao existente do GET, diretamente nos demais caminhos.
 // So falha de TRANSPORTE que falhou RAPIDO: conexao recusada (7), aperto de mao
@@ -1514,7 +1515,7 @@ static void estacionar(void *c, char h[][96], int nh) {
   }
   if (livre < 0) { livre = velho; if (curl_cleanup) curl_cleanup(estac[livre].c); }
   estac[livre].c = c; estac[livre].ms = agora; estac[livre].nh = nh;
-  for (i = 0; i < nh && i < REDE_ESTAC_HOSTS; i++) snprintf(estac[livre].h[i], 96, "%s", h[i]);
+  for (i = 0; i < nh && i < REDE_ESTAC_HOSTS; i++) snprintf(estac[livre].h[i], 96, "%.95s", h[i]);
   pthread_mutex_unlock(&estacTrava);
 }
 static void *estacTomar(const char *url) {
@@ -1533,8 +1534,22 @@ static void *estacTomar(const char *url) {
   return c;
 }
 
+static int outroHostQuente(const char *url, unsigned long agora) {
+  char h[96];
+  int i;
+  if (!ociosoMaxMs) return 0;
+  hostDaUrl(url, h, sizeof h);
+  for (i = 0; i < REDE_HOSTS_POR_FIO; i++) {
+    if (!usoHost[i].ms || !usoHost[i].h[0]) continue;
+    if (h[0] && !strcmp(usoHost[i].h, h)) continue;
+    if (agora - usoHost[i].ms <= ociosoMaxMs) return 1;
+  }
+  return 0;
+}
+
 static void *pegarHandle(const char *url) {
   void *c;
+  int ocioso = 0;
   if (!curl_reset) return curl_init();     // libcurl sem reset: como antes
   pthread_once(&handleUma, handleCriarChave);
   c = pthread_getspecific(handleChave);
@@ -1542,11 +1557,18 @@ static void *pegarHandle(const char *url) {
     c = estacTomar(url);
     if (c) pthread_setspecific(handleChave, c);
   }
-  if (c && hostOcioso(url, redeAgoraMs())) {
-    curl_cleanup(c);
-    pthread_setspecific(handleChave, NULL);
-    hostsEsquecer();
-    c = NULL;
+  if (c) {
+    unsigned long agora = redeAgoraMs();
+    if (hostOcioso(url, agora)) {
+      if (outroHostQuente(url, agora)) {
+        ocioso = 1;
+      } else {
+        curl_cleanup(c);
+        pthread_setspecific(handleChave, NULL);
+        hostsEsquecer();
+        c = NULL;
+      }
+    }
   }
   if (c) curl_reset(c);
   else {
@@ -1554,7 +1576,14 @@ static void *pegarHandle(const char *url) {
     if (c) pthread_setspecific(handleChave, c);
   }
   // Depois do reset: curl_easy_reset volta MAXCONNECTS ao padrao.
-  if (c) curl_setopt(c, OPT_MAXCONNECTS, REDE_CONEXOES_POR_FIO);
+  // Para um host ocioso quando ha outros hosts quentes no handle, FRESH_CONNECT
+  // abre conexao nova so para ele sem destruir as demais conexoes quentes.
+  if (c) {
+    curl_setopt(c, OPT_MAXCONNECTS, REDE_CONEXOES_POR_FIO);
+    if (ocioso) curl_setopt(c, OPT_FRESH_CONNECT, 1L);
+    if (ociosoMaxMs)
+      curl_setopt(c, OPT_MAXAGE_CONN, (long)(ociosoMaxMs / 1000UL ? ociosoMaxMs / 1000UL : 1UL));
+  }
   return c;
 }
 // DEVOLVE SO CONEXAO LIMPA (23/09/2026). Transferencia que nao terminou bem —
@@ -1635,9 +1664,7 @@ static unsigned long conexaoMs(unsigned long prazoMs) {
   return m < prazoMs ? m : prazoMs;
 }
 static void opcoesComuns(void *c, unsigned long prazoMs) {
-#ifdef NV_TPK
   if (dnsShare) curl_setopt(c, 10100 /* CURLOPT_SHARE */, dnsShare);
-#endif
   curl_setopt(c, OPT_TIMEOUT_MS, (long)prazoMs);
   curl_setopt(c, OPT_CONNECTTIMEOUT_MS, (long)conexaoMs(prazoMs));
   // O app roda com fios; sem NOSIGNAL a libcurl usa alarmes para o timeout de
@@ -2041,9 +2068,7 @@ static int abrirReal(void) {
                   (v->features & (1 << 7)) ? "threaded" : "no (synchronous)",
                   v->age >= 1 && v->ares ? v->ares : "");
     else printf("[rede] curl_version_info indisponivel\n");
-#ifdef NV_TPK
     prepararDns(h, v && v->age >= 1 ? v->ares : NULL);
-#endif
     fflush(stdout);
   }
   // DEPOIS do global_init e ANTES de soltar a trava: a partir daqui qualquer fio
@@ -2686,6 +2711,7 @@ char *rede_apagar(const char *url, int segundos, const char *const *cab,
   curl_setopt(c, OPT_WRITEFUNCTION, receber);
   curl_setopt(c, OPT_WRITEDATA, &b);
   opcoesComuns(c, (unsigned long)(segundos > 0 ? segundos : 20) * 1000UL);
+  curl_setopt(c, OPT_ACCEPT_ENCODING, "");
   curl_setopt(c, OPT_CUSTOMREQUEST, "DELETE");
   if (slist_append) {
     int k;
@@ -2801,6 +2827,7 @@ static char *postarNativo(const char *url, int segundos, const char *const *cab,
   curl_setopt(c, OPT_WRITEFUNCTION, receber);
   curl_setopt(c, OPT_WRITEDATA, &b);
   opcoesComuns(c, (unsigned long)(segundos > 0 ? segundos : 20) * 1000UL);
+  curl_setopt(c, OPT_ACCEPT_ENCODING, "");
   if (seguro) {
     // OAuth credentials require authenticated TLS and never follow redirects.
     curl_setopt(c, OPT_SSL_VERIFYPEER, (long)1);

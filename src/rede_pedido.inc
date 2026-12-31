@@ -138,6 +138,7 @@ static void pedidoIntervalo(PedidoCtx *c, uint64_t agora, int final) {
   uint64_t tempo;
   if (!c->primeiro || (c->p->seguir && pedidoEhRedirect(c->status))) return;
   tempo = agora - c->janela;
+  if (final && !tempo && c->fio > c->baseFio) tempo = 1;
   if (!tempo || (!final && tempo < 1000)) return;
   v.bytes = c->fio >= c->baseFio ? c->fio - c->baseFio : 0;
   v.ms = pedidoMs(tempo); v.inicio_ms = pedidoMs(c->janela - c->primeiro);
@@ -229,6 +230,11 @@ static int pedidoCabsValidos(const char *const *cab, size_t teto) {
   }
   return !cab || !cab[k];
 }
+static pthread_key_t pedidoHandleChave;
+static pthread_once_t pedidoHandleUma = PTHREAD_ONCE_INIT;
+static void pedidoHandleSoltar(void *c) { if (c && curl_cleanup) curl_cleanup(c); }
+static void pedidoHandleCriarChave(void) { pthread_key_create(&pedidoHandleChave, pedidoHandleSoltar); }
+
 unsigned rede_pedido_capacidades(void) {
   return REDE_CAP_CORPO | REDE_CAP_JOB | REDE_CAP_REDIRECT | REDE_CAP_INTERVALO;
 }
@@ -239,7 +245,7 @@ int rede_pedir(const RedePedido *p, RedeResposta *r) {
   const void *corpo;
   size_t nCorpo;
   char url[4096], origem[300], origemPessoal[300];
-  int tls, headersPermitidos = 1, hop, ok = 0;
+  int tls, headersPermitidos = 1, hop, ok = 0, podeReusar = 0;
   if (!r) return 0;
   memset(r, 0, sizeof *r); memset(&c, 0, sizeof c);
   c.p = p; c.r = r;
@@ -266,8 +272,20 @@ int rede_pedir(const RedePedido *p, RedeResposta *r) {
   if (!abrir() || !curl_cleanup || !curl_getinfo || !slist_append || !slist_free) {
     r->erro = REDE_INDISPONIVEL; goto fim;
   }
-  curl = curl_init();
+  /* Reusa handle por thread (checkout/checkin seguro a reentrancia), mantendo
+   * tls_pessoal e ca_arquivo customizados isolados em handle proprio. */
+  podeReusar = !p->tls_pessoal && !p->ca_arquivo && curl_reset != NULL;
+  if (podeReusar) {
+    pthread_once(&pedidoHandleUma, pedidoHandleCriarChave);
+    curl = pthread_getspecific(pedidoHandleChave);
+    if (curl) {
+      pthread_setspecific(pedidoHandleChave, NULL);
+      curl_reset(curl);
+    }
+  }
+  if (!curl) curl = curl_init();
   if (!curl) { r->erro = REDE_MEMORIA; goto fim; }
+  curl_setopt(curl, OPT_MAXCONNECTS, REDE_CONEXOES_POR_FIO);
   strcpy(url, p->url); corpo = p->corpo; nCorpo = p->n_corpo;
   for (hop = 0; ; hop++) {
     long status = 0;
@@ -292,6 +310,7 @@ int rede_pedir(const RedePedido *p, RedeResposta *r) {
     if (pedidoParar(&c)) break;
     /* Required options fail closed, including verification on old SDKs. */
 #define PEDIDO_OPT(op, val) do { if (curl_setopt(curl, (op), (val))) { r->erro = REDE_INDISPONIVEL; goto fim; } } while (0)
+    if (dnsShare) curl_setopt(curl, 10100 /* CURLOPT_SHARE */, dnsShare);
     PEDIDO_OPT(OPT_URL, url);
     PEDIDO_OPT(OPT_FOLLOWLOCATION, 0L);
     PEDIDO_OPT(OPT_PROTOCOLS, 3L); /* HTTP | HTTPS; never file/ftp/etc */
@@ -390,7 +409,14 @@ fim:
   r->ms = pedidoMs(pedidoAgoraMs() - c.inicio);
   if (!ok) { free(r->corpo); r->corpo = NULL; r->n_corpo = 0; }
   if (lista) slist_free(lista);
-  if (curl) curl_cleanup(curl);
+  if (curl) {
+    if (ok && podeReusar && !pthread_getspecific(pedidoHandleChave)) {
+      curl_reset(curl);
+      pthread_setspecific(pedidoHandleChave, curl);
+    } else {
+      curl_cleanup(curl);
+    }
+  }
   /* Cleanup may block briefly; fence generation again at the handoff. */
   if (ok) {
     RedeErro e = rede_job_estado(p->job);
