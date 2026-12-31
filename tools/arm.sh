@@ -177,9 +177,9 @@ ctr_run --rm --platform "$BUILD_PLATFORM" --env-file "$ENVF" \
   # resto do binario segue sem a flag. O _Static_assert do .c barra o esquecimento.
   CC="arm-webos-linux-gnueabi-gcc"
   if command -v ccache >/dev/null 2>&1; then CC="ccache $CC"; fi
-  $CC -c src/p2pmotor.c -o /tmp/p2pmotor.o -O2 -DNV_WEBOS -D_FILE_OFFSET_BITS=64 $NUVIO_EXTRA_CFLAGS $P2P_CFLAGS \
+  $CC -c src/p2pmotor.c -o /tmp/p2pmotor.o -O2 -ffunction-sections -fdata-sections -DNV_WEBOS -D_FILE_OFFSET_BITS=64 $NUVIO_EXTRA_CFLAGS $P2P_CFLAGS \
     -I$SR/usr/include -I$SR/usr/include/SDL2
-  printf "%s\n" -O2 -DNV_WEBOS $NUVIO_EXTRA_CFLAGS $ASS_CFLAGS $P2P_CFLAGS $DTS_CFLAGS \
+  printf "%s\n" -O2 -ffunction-sections -fdata-sections -DNV_WEBOS $NUVIO_EXTRA_CFLAGS $ASS_CFLAGS $P2P_CFLAGS $DTS_CFLAGS \
     -I$SR/usr/include -I$SR/usr/include/SDL2 > /tmp/arm-flags
   for k in NV_SUPABASE_URL NV_SUPABASE_ANON_KEY NV_TV_LOGIN_BASE NV_TRAKT_CLIENT_ID \
            NV_TRAKT_CLIENT_SECRET NV_SIMKL_CLIENT_ID NV_SIMKL_APP NV_TMDB_API_KEY NV_SEEKR_API_KEY \
@@ -213,7 +213,8 @@ ctr_run --rm --platform "$BUILD_PLATFORM" --env-file "$ENVF" \
     -DNV_VERSAO="\"$NV_VERSAO\"" \
     -I$SR/usr/include -I$SR/usr/include/SDL2 \
     $RUST_LIBS -lSDL2 -lSDL2_image -lSDL2_ttf -lGLESv2 -lEGL $P2P_LIBS -ldl -lpthread -lz -lm $ASS_LIBS $DTS_LIBS $DV7_LIBS \
-    -Wl,--export-dynamic-symbol=pthread_create -Wl,--exclude-libs,ALL
+    -Wl,--gc-sections -Wl,--export-dynamic-symbol=pthread_create -Wl,--exclude-libs,ALL
+  arm-webos-linux-gnueabi-strip --strip-unneeded nuvio-proto.arm
   # #317: --exclude-libs,ALL tira da tabela dinamica tudo o que vem de arquivo
   # .a (FreeType/harfbuzz do libass, libstdc++ do P2P, FFmpeg). Sem ele o ld
   # exportava 178 FT_* (+ TT_RunIns/TT_New_Context) do nosso FreeType 2.13,
@@ -342,6 +343,8 @@ GLOB_DE_PESSOA="livetv-contas-p*.txt epg-conta-*.* m3u-p*.txt m3u-cache-p*.txt s
 # collections.json escapou uma vez.
 ACERVO_DE_PESSOA="collections.json catalogo-rede.bin catalogo-rede.bin.tmp"
 DIR_DE_PESSOA="collections"
+# cinematic/ (~24 MB) sao herois curados opcionais; fora do .ipk padrao, como em tools/tizen-art.sh.
+[ "${NUVIO_ARTE_CINEMATIC:-0}" = "1" ] || DIR_DE_PESSOA="$DIR_DE_PESSOA cinematic"
 
 if [ "$1" = "--ipk" ]; then
   echo "==> empacotando (sem credenciais)"

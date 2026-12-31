@@ -381,6 +381,8 @@ fi
 # logo depois do emcc).
 FONTES_PRELOAD="--preload-file deploy/app/fonts@/app/fonts"
 [ "$PLAT_VIDAA" = "1" ] && FONTES_PRELOAD=""
+PROFILE_FLAGS=""
+[ "${NUVIO_PROFILE:-0}" = "1" ] && PROFILE_FLAGS="--profiling-funcs"
 eval emcc $SOURCES ${EXTRA_SOURCES} -o "$SAIDA/index.html" $OPT_LEVEL "$ENV_D" ${NUVIO_EXTRA_CFLAGS:-} $ASS_CFLAGS $ASS_LIBS $WEBP_CFLAGS $WEBP_LIBS \
   -sWASM_BIGINT=0 \
   $WASM_FLAGS \
@@ -410,9 +412,8 @@ eval emcc $SOURCES ${EXTRA_SOURCES} -o "$SAIDA/index.html" $OPT_LEVEL "$ENV_D" $
   `# 32 KB de pilha do asyncify, o mesmo valor da bancada que roda. O laco de` \
   `# quadro desenrola por aqui a cada SwapWindow; 16 KB era aperto sem motivo.` \
   `# --profiling-funcs: so a secao de NOMES das funcoes no wasm (~5% do` \
-  `# tamanho), sem custo de execucao. Sem ela o profiler (CDP no Mac ou o Web` \
-  `# Inspector da TV) mostra wasm-function[729] e nao diz o que e.` \
-  --profiling-funcs \
+  `# tamanho), desligado na release padrao; passe NUVIO_PROFILE=1 para ligar.` \
+  $PROFILE_FLAGS \
   `# Bounded fetch waits can occur through any network caller, including pthreads.` \
   `# Network waits yield in workers and synchronous caller fallbacks (rede.c).` \
   `# Keep full Asyncify instrumentation; the old allowlist missed these stacks.` \

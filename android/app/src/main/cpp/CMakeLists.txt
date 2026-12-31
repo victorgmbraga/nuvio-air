@@ -124,7 +124,7 @@ if(ANDROID_ABI STREQUAL "arm64-v8a" OR ANDROID_ABI STREQUAL "x86_64")
     target_link_options(${t} PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,-z,common-page-size=16384")
   endforeach()
 endif()
-target_compile_options(main PRIVATE -O2 -Wno-unused-result)
+target_compile_options(main PRIVATE -O2 -Wno-unused-result -ffunction-sections -fdata-sections -fvisibility=hidden)
 
 # Chaves (-D) do tools/env.sh. Sem o arquivo, ou com chave vazia, o build sai
 # com strings vazias, como o tools/build-local.sh.
@@ -143,7 +143,9 @@ target_link_libraries(main PRIVATE SDL2::SDL2 SDL2_image SDL2_ttf webpdemux webp
 # Todo pthread_create do nucleo passa por __wrap_pthread_create (src/android.c):
 # sem atributo de pilha, o fio nasce com 8 MB como no glibc da LG/Tizen, e nao
 # com o ~1 MB do bionic. O nucleo tem vetores grandes na pilha dos fios.
-target_link_options(main PRIVATE "-Wl,--wrap=pthread_create" "-Wl,--wrap=fclose" "-Wl,--wrap=rename")
+target_link_options(main PRIVATE
+  "-Wl,--gc-sections" "-Wl,--exclude-libs,ALL" "-Wl,--pack-dyn-relocs=android"
+  "-Wl,--wrap=pthread_create" "-Wl,--wrap=fclose" "-Wl,--wrap=rename")
 
 # Nucleo EBML/NAL do mkv.c em Rust (piloto, docs/plans/rust-mapa.md): so com a
 # pasta informada; vazio = o caminho C de sempre.
@@ -170,6 +172,5 @@ if(NUVIO_P2P_MOTOR)
   target_include_directories(main PRIVATE "${NUVIO_P2P_MOTOR}/include")
   target_link_libraries(main PRIVATE "${P2P_LIB}/libnuvio_engine.a"
     "${P2P_LIB}/libtorrent-rasterbar.a" "${P2P_LIB}/libssl.a" "${P2P_LIB}/libcrypto.a" c++experimental)
-  target_link_options(main PRIVATE "-Wl,--gc-sections")
 endif()
 
