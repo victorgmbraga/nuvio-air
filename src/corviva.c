@@ -4,6 +4,7 @@
 #include "corviva.h"
 #include "dados.h"
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -500,10 +501,10 @@ int corviva_extrair(const unsigned char *px, int w, int h, int pitch,
 typedef struct { unsigned int h; CorvivaPaleta p; } Entrada;
 static Entrada tab[CV_TAB];
 static int tabProx;
-static volatile int trava;
+static pthread_mutex_t trava = PTHREAD_MUTEX_INITIALIZER;
 static int sujo;
-static void travar(void) { while (__sync_lock_test_and_set(&trava, 1)) { } }
-static void soltar(void) { __sync_lock_release(&trava); }
+static void travar(void) { pthread_mutex_lock(&trava); }
+static void soltar(void) { pthread_mutex_unlock(&trava); }
 
 static unsigned int hashDe(const char *s) {
   unsigned int h = 2166136261u;

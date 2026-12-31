@@ -17,7 +17,7 @@ static void cache_name(const char *url, char *dst, size_t cap) {
 }
 
 int main(void) {
-  char dir[NVT_MAX], path[512], profilePath[512], name[64], ignored[512]; nvt_set(dir, sizeof dir, "/nuvio-cachearte-XXXXXX");
+  char dir[NVT_MAX], path[NVT_MAX + 96], profilePath[NVT_MAX + 96], name[64], ignored[NVT_MAX + 96]; nvt_set(dir, sizeof dir, "/nuvio-cachearte-XXXXXX");
   const char *home = "https://images.example/home.jpg?sig=private";
   const char *profile = "https://images.example/profile.jpg?sig=private";
   NvCacheArteStats stats;

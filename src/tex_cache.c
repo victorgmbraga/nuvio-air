@@ -612,6 +612,77 @@ static int quente(const Item *it) {
 // `bruto` —, e o decode, que prefere os bytes ao arquivo, publicava o logo com
 // o nome do cartaz. A guarda de caminho do decode nao pega: o caminho do item
 // e mesmo o do cartaz. tests/texbruto.c refaz a sequencia.
+// Lote de texturas GL coletadas sob `mtx` para deletar fora do mutex.
+typedef struct {
+  GLuint ids[MAX_ITENS_ABS];
+  int n;
+} TexDelLote;
+static void texDelAdicionar(TexDelLote *l, GLuint t) {
+  if (!t) return;
+  if (l && l->n < MAX_ITENS_ABS) l->ids[l->n++] = t;
+  else { gfx_tex_esquecer(t); glDeleteTextures(1, &t); }
+}
+static void texDelAplicar(TexDelLote *l) {
+  if (!l || l->n <= 0) return;
+  for (int k = 0; k < l->n; k++) gfx_tex_esquecer(l->ids[k]);
+  glDeleteTextures(l->n, l->ids);
+  l->n = 0;
+}
+
+// Tabela hash aberta de 1024 slots (int16_t = 2 KB) para acharIndice() e tex_cores().
+#define TEX_HASH_SLOTS 1024
+static int16_t texHash[TEX_HASH_SLOTS];
+static int texHashSujo = 1;
+static int texIniciado = 0;
+
+static void texHashReconstruir(void) {
+  memset(texHash, -1, sizeof texHash);
+  for (int i = 0; i < nMax; i++) {
+    if (itens[i].estado == VAZIO || !itens[i].caminho[0]) continue;
+    unsigned slot = (unsigned)(itens[i].hash & (TEX_HASH_SLOTS - 1));
+    while (texHash[slot] >= 0) slot = (slot + 1) & (TEX_HASH_SLOTS - 1);
+    texHash[slot] = (int16_t)i;
+  }
+  texHashSujo = 0;
+}
+static void texHashInserir(int idx) {
+  if (texHashSujo) return;
+  unsigned slot = (unsigned)(itens[idx].hash & (TEX_HASH_SLOTS - 1));
+  for (unsigned k = 0; k < TEX_HASH_SLOTS; k++) {
+    int cur = texHash[slot];
+    if (cur < 0) { texHash[slot] = (int16_t)idx; return; }
+    if (cur == idx) return;
+    if (cur >= nMax || itens[cur].estado == VAZIO || !itens[cur].caminho[0]) {
+      texHashReconstruir();
+      return;
+    }
+    slot = (slot + 1) & (TEX_HASH_SLOTS - 1);
+  }
+  texHashReconstruir();
+}
+static void texHashRemover(int idx) {
+  if (texHashSujo) return;
+  unsigned slot = (unsigned)(itens[idx].hash & (TEX_HASH_SLOTS - 1));
+  for (unsigned k = 0; k < TEX_HASH_SLOTS; k++) {
+    int cur = texHash[slot];
+    if (cur < 0) return;
+    if (cur == idx) {
+      unsigned hole = slot;
+      for (;;) {
+        slot = (slot + 1) & (TEX_HASH_SLOTS - 1);
+        int nxt = texHash[slot];
+        if (nxt < 0) { texHash[hole] = -1; return; }
+        unsigned nat = (unsigned)(itens[nxt].hash & (TEX_HASH_SLOTS - 1));
+        if (((hole - nat) & (TEX_HASH_SLOTS - 1)) < ((slot - nat) & (TEX_HASH_SLOTS - 1))) {
+          texHash[hole] = (int16_t)nxt;
+          hole = slot;
+        }
+      }
+    }
+    slot = (slot + 1) & (TEX_HASH_SLOTS - 1);
+  }
+}
+
 static void desistir(int idx) {
   soltarBruto(&itens[idx]);
   itens[idx].filaRedeEm = 0;
@@ -631,6 +702,7 @@ static void desistir(int idx) {
     itens[idx].tetoUsado = itens[idx].limite;
     return;
   }
+  texHashRemover(idx);
   itens[idx].estado = VAZIO;
   itens[idx].caminho[0] = 0;
 }
@@ -661,6 +733,7 @@ static int pedidoObsoleto(const Item *it) {
           agora - it->ultimoPedido >= NV_TEX_STALE_MS);
 }
 
+static void podarLote(TexDelLote *del);
 static void podar(void);
 static void soltarCpu(int falhas);
 static int pressaoAtiva(void);
@@ -673,6 +746,8 @@ static int pressaoPlayLigada;
 static volatile int pressaoPlayMin = 100;
 
 void tex_novo_quadro(void) {
+  TexDelLote del;
+  del.n = 0;
   tex_n_busca = 0;
   tex_ms_busca = 0.0;
   (void)texFreqMs;
@@ -703,8 +778,9 @@ void tex_novo_quadro(void) {
   // O piso de reproducao (pressaoPlay) so despeja via poda: soltarCpu aqui
   // mataria todo DECODIFICADO que a bomba ainda nao pegou — arte do OSD/posplay
   // entraria em decode->mata->decode durante TODA a sessao (rev #415).
-  if (pressaoAtiva() || pressaoPlay < 100) podar();
+  if (pressaoAtiva() || pressaoPlay < 100) podarLote(&del);
   SDL_UnlockMutex(mtx);
+  texDelAplicar(&del);
 }
 
 // Envolve TRAVA + busca com relogio de CPU. So os chamadores da THREAD DE
@@ -742,9 +818,36 @@ void tex_novo_quadro(void) {
 #endif
 
 static int acharIndice(const char *caminho, unsigned long h) {
-  for (int i = 0; i < nMax; i++)
-    if (itens[i].estado != VAZIO && itens[i].hash == h &&
-        strcmp(itens[i].caminho, caminho) == 0) return i;
+  int tent;
+  if (texHashSujo) texHashReconstruir();
+  for (tent = 0; tent < 2; tent++) {
+    unsigned slot = (unsigned)(h & (TEX_HASH_SLOTS - 1));
+    int sujo = 0;
+    for (unsigned k = 0; k < TEX_HASH_SLOTS; k++) {
+      int i = texHash[slot];
+      if (i < 0) break;
+      if (i >= nMax || itens[i].estado == VAZIO || !itens[i].caminho[0]) {
+        sujo = 1;
+        break;
+      }
+      if (itens[i].hash == h && strcmp(itens[i].caminho, caminho) == 0) return i;
+      slot = (slot + 1) & (TEX_HASH_SLOTS - 1);
+    }
+    if (!sujo) break;
+    texHashReconstruir();
+  }
+  // Em testes caixa-branca sem tex_iniciar(), o teste pode preencher itens[]
+  // diretamente sem passar por texHashInserir(). Em producao (texIniciado=1)
+  // a tabela hash e a unica fonte e esta varredura nunca roda.
+  if (!texIniciado) {
+    for (int i = 0; i < nMax; i++) {
+      if (itens[i].estado != VAZIO && itens[i].hash == h &&
+          strcmp(itens[i].caminho, caminho) == 0) {
+        texHashReconstruir();
+        return i;
+      }
+    }
+  }
   return -1;
 }
 
@@ -793,14 +896,16 @@ static int residente(const Item *it) {
   return !pressaoAtiva() && pressaoPlay == 100 &&
          distancia(it) <= cachePerfil().fileiras;
 }
+static int despejarLote(int forcar, TexDelLote *del);
 static int despejar(int forcar);
-static int slotLivre(void) {
+static int slotLivreLote(TexDelLote *del) {
   if (emVoo() >= (ptv_plataforma() == PTV_ANDROID && nMax / 3 > 8 ? 8 : nMax / 3)) return -1;   // pede de novo no proximo quadro
   for (int i = 0; i < nMax; i++) if (itens[i].estado == VAZIO) return i;
   // Slot que ja desistiu vale mais como vaga que um PRONTO em uso: reaproveita
   // antes de despejar arte que esta na tela.
   for (int i = 0; i < nMax; i++)
     if (itens[i].estado == FALHOU && itens[i].falhas >= 3) {
+      texHashRemover(i);
       soltarBruto(&itens[i]);
       memset(&itens[i], 0, sizeof(Item));
       itens[i].lum = -1; itens[i].corR = -1;
@@ -808,8 +913,12 @@ static int slotLivre(void) {
     }
   // The picker keeps GLuints from update until draw. A new request must
   // wait for a cold slot rather than invalidate artwork still in use.
-  return despejar(0);
+  return despejarLote(0, del);
 }
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((unused))
+#endif
+static int slotLivre(void) { return slotLivreLote(NULL); }
 
 // VITIMA LRU ENTRE OS PRONTOS, FRIOS PRIMEIRO. Devolve o slot ja limpo, ou -1.
 //
@@ -864,7 +973,7 @@ static int ehHero(const Item *it) {
 }
 static int dePassagem(const Item *it) { return it->passageiro || ehHero(it); }
 
-static int despejar(int forcar) {
+static int despejarLote(int forcar, TexDelLote *del) {
   int melhor = -1; unsigned long menor = ~0UL;
   int frio = 0;
   { int nPf = 0, lru = -1; unsigned long m = ~0UL;
@@ -889,15 +998,20 @@ sai:
   if (!frio) return -1;
   tex_despejos++; tex_despejos_total++;
   if (!frio) { tex_despejos_quentes++; tex_despejos_quentes_total++; }
-  if (itens[melhor].tex) { gfx_tex_esquecer(itens[melhor].tex); glDeleteTextures(1, &itens[melhor].tex); }
+  if (itens[melhor].tex) texDelAdicionar(del, itens[melhor].tex);
   bytesUsados -= bytesTextura(&itens[melhor]);
   if (bytesUsados < 0) bytesUsados = 0;
+  texHashRemover(melhor);
   soltarBruto(&itens[melhor]);
   memset(&itens[melhor], 0, sizeof(Item));
   itens[melhor].lum = -1;   // 0 seria "preto"; o desconhecido e -1
   itens[melhor].corR = -1;
   return melhor;
 }
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((unused))
+#endif
+static int despejar(int forcar) { return despejarLote(forcar, NULL); }
 
 // Despeja os menos usados ate caber no orcamento. Chamada com o mutex travado.
 // Para quando so resta arte quente ou em voo: ver despejar().
@@ -1038,11 +1152,15 @@ static void soltarCpu(int falhas) {
   }
 }
 
-static void podar(void) {
+static void podarLote(TexDelLote *del) {
   long lim = limiteBytes();
   while (bytesUsados > lim)
-    if (despejar(0) < 0) break;
+    if (despejarLote(0, del) < 0) break;
 }
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((unused))
+#endif
+static void podar(void) { podarLote(NULL); }
 
 // webOS/.tpk nao tem onTrimMemory: o relatorio de 3 s (main.c) passa o
 // MemAvailable. #415 (LG G4, webOS 9, MemTotal 1965 MB): 127 MB de arte
@@ -1074,12 +1192,15 @@ void tex_memoria_livre(long livreMb) {
   if (pressaoPlayLigada && pressaoPlayMin < pressaoPlay) pressaoPlay = pressaoPlayMin;
 }
 void tex_aliviar(void) {
+  TexDelLote del;
+  del.n = 0;
   tex_pressao_memoria(80);
   if (!mtx) return;
   SDL_LockMutex(mtx);
   soltarCpu(1);
-  podar();
+  podarLote(&del);
   SDL_UnlockMutex(mtx);
+  texDelAplicar(&del);
 }
 
 // Diretorio onde as imagens baixadas ficam. Uma vez baixada, a imagem vale
@@ -1753,6 +1874,8 @@ static pthread_mutex_t negMtx = PTHREAD_MUTEX_INITIALIZER;
 // ler o disco e consultava a tabela vazia; e dois podiam carregar juntos.
 static pthread_once_t negCarregada = PTHREAD_ONCE_INIT;
 static int negAcertos;   // pedidos que a memoria poupou nesta sessao
+static int negSujo, negPendentes;
+static long negUltimaGrav;
 static void negCaminho(char *dst, size_t tam) {
   snprintf(dst, tam, "%s/.arte-negativa", dirCache);
 }
@@ -1782,45 +1905,57 @@ static void negGravar(void) {
   char cam[600], tmp[620];
   FILE *f;
   long agora = (long)time(NULL);
-  int i;
+  NegArte copia[NV_NEG_N];
+  int i, n = 0;
   if (!dirCache[0]) return;
+  pthread_mutex_lock(&negMtx);
+  for (i = 0; i < NV_NEG_N; i++)
+    if (negArte[i].fixa && negArte[i].ate > agora) copia[n++] = negArte[i];
+  negSujo = 0;
+  negPendentes = 0;
+  negUltimaGrav = agora;
+  pthread_mutex_unlock(&negMtx);
   negCaminho(cam, sizeof cam);
   snprintf(tmp, sizeof tmp, "%s.parcial", cam);
   f = fopen(tmp, "wb");
   if (!f) return;
-  pthread_mutex_lock(&negMtx);
-  for (i = 0; i < NV_NEG_N; i++)
-    if (negArte[i].fixa && negArte[i].ate > agora) {
-      fwrite(&negArte[i].h, sizeof negArte[i].h, 1, f);
-      fwrite(&negArte[i].ate, sizeof negArte[i].ate, 1, f);
-    }
-  pthread_mutex_unlock(&negMtx);
+  for (i = 0; i < n; i++) {
+    fwrite(&copia[i].h, sizeof copia[i].h, 1, f);
+    fwrite(&copia[i].ate, sizeof copia[i].ate, 1, f);
+  }
   if (fclose(f) == 0) rename(tmp, cam); else remove(tmp);
 #endif
 }
 static int negTem(const char *url) {
   unsigned long h = hashCaminho(url);
   long agora = (long)time(NULL);
-  int i, r = 0;
+  int i, r = 0, gravar = 0;
   pthread_once(&negCarregada, negCarregar);
   pthread_mutex_lock(&negMtx);
   for (i = 0; i < NV_NEG_N; i++)
     if (negArte[i].h == h && negArte[i].ate > agora) { r = 1; negAcertos++; break; }
+  if (negSujo && agora - negUltimaGrav >= 15) gravar = 1;
   pthread_mutex_unlock(&negMtx);
+  if (gravar) negGravar();
   return r;
 }
 __attribute__((unused)) static void negPor(const char *url, int segundos, int fixa) {
   unsigned long h = hashCaminho(url);
   long agora = (long)time(NULL);
-  int i, alvo = 0;
+  int i, alvo = 0, gravar = 0;
   pthread_mutex_lock(&negMtx);
   for (i = 0; i < NV_NEG_N; i++) {
     if (negArte[i].h == h) { alvo = i; break; }
     if (negArte[i].ate < negArte[alvo].ate) alvo = i;   // vencida/livre primeiro
   }
   negArte[alvo].h = h; negArte[alvo].ate = agora + segundos; negArte[alvo].fixa = fixa;
+  if (fixa) {
+    negSujo = 1;
+    negPendentes++;
+    if (!negUltimaGrav || negPendentes >= 16 || agora - negUltimaGrav >= 15) gravar = 1;
+  }
   pthread_mutex_unlock(&negMtx);
-  if (fixa) negGravar();
+  if (gravar) negGravar();
 }
 int tex_negativas_poupadas(void) { return negAcertos; }
 
@@ -2660,6 +2795,76 @@ static void liberarSup(SDL_Surface *s) {
   }
 }
 
+// Fast-path 2x2 para mipmaps de superficies ja em ABGR8888: sem malloc
+// intermediario, sem SDL_ConvertPixels redundante e sem divisoes 64-bit,
+// tratando corretamente dimensoes impares e 1xN/Nx1.
+static SDL_Surface *mipNivelFast(const SDL_Surface *src, int lw, int lh) {
+  SDL_Surface *dst = nv_superficie(0, lw, lh, 32, SDL_PIXELFORMAT_ABGR8888);
+  const unsigned char *sp;
+  unsigned char *dp;
+  int sw, sh, spitch, dpitch;
+  if (!dst) return NULL;
+  sw = src->w; sh = src->h;
+  sp = (const unsigned char *)src->pixels;
+  dp = (unsigned char *)dst->pixels;
+  spitch = src->pitch; dpitch = dst->pitch;
+  if (sw == lw * 2 && sh == lh * 2) {
+    for (int y = 0; y < lh; y++) {
+      const unsigned char *r0 = sp + (size_t)(y * 2) * (size_t)spitch;
+      const unsigned char *r1 = r0 + spitch;
+      unsigned char *out = dp + (size_t)y * (size_t)dpitch;
+      for (int x = 0; x < lw; x++) {
+        const unsigned char *p0 = r0 + (size_t)x * 8;
+        const unsigned char *p1 = r1 + (size_t)x * 8;
+        out[0] = (unsigned char)((p0[0] + p0[4] + p1[0] + p1[4] + 2) >> 2);
+        out[1] = (unsigned char)((p0[1] + p0[5] + p1[1] + p1[5] + 2) >> 2);
+        out[2] = (unsigned char)((p0[2] + p0[6] + p1[2] + p1[6] + 2) >> 2);
+        out[3] = (unsigned char)((p0[3] + p0[7] + p1[3] + p1[7] + 2) >> 2);
+        out += 4;
+      }
+    }
+    return dst;
+  }
+  for (int y = 0; y < lh; y++) {
+    int y0 = sh > 1 ? y * 2 : 0;
+    int y1 = sh > 1 ? (y + 1 == lh ? sh : y0 + 2) : 1;
+    int ny = y1 - y0;
+    unsigned char *out = dp + (size_t)y * (size_t)dpitch;
+    int xFast = (sw > 1 && ny == 2) ? (sw & 1 ? lw - 1 : lw) : 0;
+    if (xFast > 0) {
+      const unsigned char *r0 = sp + (size_t)y0 * (size_t)spitch;
+      const unsigned char *r1 = r0 + spitch;
+      for (int x = 0; x < xFast; x++) {
+        const unsigned char *p0 = r0 + (size_t)x * 8;
+        const unsigned char *p1 = r1 + (size_t)x * 8;
+        out[0] = (unsigned char)((p0[0] + p0[4] + p1[0] + p1[4] + 2) >> 2);
+        out[1] = (unsigned char)((p0[1] + p0[5] + p1[1] + p1[5] + 2) >> 2);
+        out[2] = (unsigned char)((p0[2] + p0[6] + p1[2] + p1[6] + 2) >> 2);
+        out[3] = (unsigned char)((p0[3] + p0[7] + p1[3] + p1[7] + 2) >> 2);
+        out += 4;
+      }
+    }
+    for (int x = xFast; x < lw; x++) {
+      int x0 = sw > 1 ? x * 2 : 0;
+      int x1 = sw > 1 ? (x + 1 == lw ? sw : x0 + 2) : 1;
+      unsigned s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+      unsigned cnt = (unsigned)((x1 - x0) * ny);
+      for (int sy = y0; sy < y1; sy++) {
+        const unsigned char *r = sp + (size_t)sy * (size_t)spitch + (size_t)x0 * 4;
+        for (int sx = x0; sx < x1; sx++, r += 4) {
+          s0 += r[0]; s1 += r[1]; s2 += r[2]; s3 += r[3];
+        }
+      }
+      out[0] = (unsigned char)((s0 + cnt / 2) / cnt);
+      out[1] = (unsigned char)((s1 + cnt / 2) / cnt);
+      out[2] = (unsigned char)((s2 + cnt / 2) / cnt);
+      out[3] = (unsigned char)((s3 + cnt / 2) / cnt);
+      out += 4;
+    }
+  }
+  return dst;
+}
+
 // Monta os niveis 1..n sob `base` (ABGR8888). Devolve quantos niveis criou; 0
 // se nao precisava (1x1) ou se faltou memoria — nesse caso nada fica
 // pendurado e o envio cai no glGenerateMipmap de sempre.
@@ -2670,7 +2875,7 @@ int tex_piramide_cpu(SDL_Surface *base) {
     return 0;
   while (ant->w > 1 || ant->h > 1) {
     int lw = ant->w > 1 ? ant->w / 2 : 1, lh = ant->h > 1 ? ant->h / 2 : 1;
-    SDL_Surface *nv = tex_reduzir(ant, lw, lh);
+    SDL_Surface *nv = mipNivelFast(ant, lw, lh);
     if (!nv || nv->w != lw || nv->h != lh || nv->pitch != lw * 4) {
       if (nv) SDL_FreeSurface(nv);
       liberarSup((SDL_Surface *)base->userdata);
@@ -2862,11 +3067,12 @@ static int threadDecode(void *arg) {
 
     Uint32 t0 = SDL_GetTicks(), tLoad;
     unsigned char magDec[4] = {0, 0, 0, 0};
-    int temMagDec = 0;
+    int temMagDec = 0, ehJpeg = 0;
     int srcW = 0, srcH = 0;
     SDL_Surface *bruta = NULL;
     SDL_Surface *conv = NULL;
     if (bruto) {
+      if (nBruto >= 3 && bruto[0] == 0xFF && bruto[1] == 0xD8 && bruto[2] == 0xFF) ehJpeg = 1;
       bruta = decodeArteMem(bruto, (size_t)nBruto, limite, &srcW, &srcH);
       free(bruto);
     } else
@@ -2885,6 +3091,7 @@ static int threadDecode(void *arg) {
 #ifndef __EMSCRIPTEN__
     { FILE *g = fopen(caminho, "rb");
       if (g) { temMagDec = fread(magDec, 1, 4, g) == 4; fclose(g); } }
+    if (temMagDec && magDec[0] == 0xFF && magDec[1] == 0xD8 && magDec[2] == 0xFF) ehJpeg = 1;
 #endif
     // JPEG SAI DO DECODIFICADOR JA REDUZIDO (jpegrapido.h): 1/2, 1/4 ou 1/8
     // dentro da DCT, o que cobre o pedido. srcW/srcH ficam com o tamanho do
@@ -3030,12 +3237,17 @@ static int threadDecode(void *arg) {
     // inteira atras desta arte (gfx_arte_opaca_atual). Uma amostra nao basta —
     // um pixel transparente perdido mostraria o fundo errado. ~2 M leituras num
     // heroi de 1920x1080, nesta thread de baixa prioridade.
+    // JPEG e garantidamente opaco (sem canal alpha): pula a varredura de 2M pixels.
     if (conv && conv->format->BytesPerPixel == 4 && conv->w > 0 && conv->h > 0) {
-      int yy, xx;
-      opaca = 1;
-      for (yy = 0; yy < conv->h && opaca; yy++) {
-        const unsigned char *ln = (const unsigned char *)conv->pixels + (size_t)yy * conv->pitch;
-        for (xx = 0; xx < conv->w; xx++) if (ln[(size_t)xx * 4 + 3] != 255) { opaca = 0; break; }
+      if (ehJpeg) {
+        opaca = 1;
+      } else {
+        int yy, xx;
+        opaca = 1;
+        for (yy = 0; yy < conv->h && opaca; yy++) {
+          const unsigned char *ln = (const unsigned char *)conv->pixels + (size_t)yy * conv->pitch;
+          for (xx = 0; xx < conv->w; xx++) if (ln[(size_t)xx * 4 + 3] != 255) { opaca = 0; break; }
+        }
       }
     }
     if (conv && conv->format->BytesPerPixel == 4) {
@@ -3124,6 +3336,22 @@ static int threadDecode(void *arg) {
     if (conv && mipCpuAtivo() && temPiramide(conv->w, conv->h, card))
       tex_piramide_cpu(conv);
 
+    // Amostragem de cores[16x16] fora do mutex para reduzir tempo sob `mtx`.
+    unsigned char coresLocal[16 * 16 * 4];
+    int temCoresLocal = 0;
+    if (conv && conv->format->BytesPerPixel == 4 && conv->w > 0 && conv->h > 0) {
+      for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++) {
+        unsigned sum[4] = {0};
+        for (int dy = 0; dy < 4; dy++) for (int dx = 0; dx < 4; dx++) {
+          int sx = (x * 4 + dx) * conv->w / 64, sy = (y * 4 + dy) * conv->h / 64;
+          const unsigned char *q = (unsigned char *)conv->pixels + (size_t)sy * conv->pitch + (size_t)sx * 4;
+          for (int c = 0; c < 4; c++) sum[c] += q[c];
+        }
+        for (int c = 0; c < 4; c++) coresLocal[(y * 16 + x) * 4 + c] = (unsigned char)(sum[c] / 16);
+      }
+      temCoresLocal = 1;
+    }
+
     int falhou = 0;
     SDL_LockMutex(mtx);
     decodeReservado -= reserva;
@@ -3164,16 +3392,7 @@ static int threadDecode(void *arg) {
       itens[idx].lum = lumMedia;
       itens[idx].opaca = opaca;
       itens[idx].paleta = pal;
-      if (conv && conv->format->BytesPerPixel == 4)
-        for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++) {
-          unsigned sum[4] = {0};
-          for (int dy = 0; dy < 4; dy++) for (int dx = 0; dx < 4; dx++) {
-            int sx = (x * 4 + dx) * conv->w / 64, sy = (y * 4 + dy) * conv->h / 64;
-            const unsigned char *q = (unsigned char *)conv->pixels + sy * conv->pitch + sx * 4;
-            for (int c = 0; c < 4; c++) sum[c] += q[c];
-          }
-          for (int c = 0; c < 4; c++) itens[idx].cores[(y*16+x)*4+c] = sum[c] / 16;
-        }
+      if (temCoresLocal) memcpy(itens[idx].cores, coresLocal, sizeof itens[idx].cores);
       itens[idx].croma = cromaMedia;
       itens[idx].desvio1 = desvio1;
       itens[idx].corR = corR; itens[idx].corG = corG; itens[idx].corB = corB;
@@ -3523,6 +3742,7 @@ int tex_teto_heroi_perfil(void) { return tetoHeroiPerfil; }
 // de desenho (apaga textura GL). Arte em voo fica: o fio escreveria no slot.
 int tex_esquecer(const char *caminho) {
   int i, ok = 0;
+  GLuint apagar = 0;
   unsigned long h;
   if (!caminho || !*caminho || !mtx) return 0;
   h = hashCaminho(caminho);
@@ -3530,11 +3750,11 @@ int tex_esquecer(const char *caminho) {
   if (i >= 0 && (itens[i].estado == PRONTO || itens[i].estado == FALHOU) &&
       !itens[i].naFilaDec) {
     if (itens[i].tex) {
-      gfx_tex_esquecer(itens[i].tex);
-      glDeleteTextures(1, &itens[i].tex);
+      apagar = itens[i].tex;
       bytesUsados -= bytesTextura(&itens[i]);
       if (bytesUsados < 0) bytesUsados = 0;
     }
+    texHashRemover(i);
     soltarBruto(&itens[i]);
     memset(&itens[i], 0, sizeof(Item));
     itens[i].lum = -1;
@@ -3542,6 +3762,10 @@ int tex_esquecer(const char *caminho) {
     ok = 1;
   }
   SDL_UnlockMutex(mtx);
+  if (apagar) {
+    gfx_tex_esquecer(apagar);
+    glDeleteTextures(1, &apagar);
+  }
   return ok;
 }
 
@@ -3643,6 +3867,8 @@ int tex_iniciar(int max_itens) {
 #endif
   bytesUsados = 0;
   memset(itens, 0, sizeof itens);
+  texHashSujo = 1;
+  texIniciado = 1;
   mtx = SDL_CreateMutex(); cond = SDL_CreateCond();
   condDec = SDL_CreateCond(); condLivre = SDL_CreateCond();
   rodando = 1;
@@ -3702,6 +3928,8 @@ void tex_encerrar(void) {
     soltarBruto(&itens[i]);
   }
   memset(itens, 0, sizeof itens);
+  texHashSujo = 1;
+  texIniciado = 0;
   filaIni = filaFim = decIni = decFim = 0;
   bytesUsados = 0; fiosRedeCriados = 0;
   SDL_DestroyCond(condLivre); SDL_DestroyCond(condDec);
@@ -3709,6 +3937,11 @@ void tex_encerrar(void) {
   condLivre = condDec = cond = NULL; mtx = NULL;
 #ifndef __EMSCRIPTEN__
   pthread_mutex_unlock(&vidaMtx);
+  { int gravar = 0;
+    pthread_mutex_lock(&negMtx);
+    gravar = negSujo;
+    pthread_mutex_unlock(&negMtx);
+    if (gravar) negGravar(); }
 #endif
 }
 
@@ -3843,6 +4076,8 @@ static GLuint tex_obter_limite(const char *caminho, int limite, int urgente,
     return 0;
   }
   GLuint saida = 0;
+  TexDelLote del;
+  del.n = 0;
   unsigned long h = hashCaminho(caminho);
   int i; BUSCA_MEDIDA(i, caminho, h);
   // ITEM 4: recusa ANTES do fetch. So vale para pedido NOVO (slot ainda nao
@@ -4016,7 +4251,7 @@ static GLuint tex_obter_limite(const char *caminho, int limite, int urgente,
     // A larger Current/Detail cache entry must finish resizing before Stage uses it.
     if (pedidoPalco && itens[i].w > limite) saida = 0;
   } else {
-    int novo = slotLivre();
+    int novo = slotLivreLote(&del);
     if (novo >= 0) {
       // Slot novo nao herda bytes de ninguem (ver desistir): o que estiver
       // em `bruto` e de outro caminho e o decode o preferiria ao arquivo.
@@ -4034,6 +4269,7 @@ static GLuint tex_obter_limite(const char *caminho, int limite, int urgente,
       itens[novo].urgente = urgente;
       itens[novo].passageiro = passageiro || pedidoFora == 3 ? 1 : 0;
       itens[novo].localDireto = caminhoLocal(caminho);
+      texHashInserir(novo);
       if (itens[novo].localDireto) {
         // Fila cheia nao transforma caminho local em espera de rede nem trava
         // a UI; o estado PENDENTE sera reenfileirado no proximo pedido.
@@ -4050,12 +4286,13 @@ static GLuint tex_obter_limite(const char *caminho, int limite, int urgente,
                    urgente > 1 ? "logo" : "hero", limite);
           acordarRede();
         }
-        else { itens[novo].estado = VAZIO; itens[novo].caminho[0] = 0; } // fila cheia
+        else { texHashRemover(novo); itens[novo].estado = VAZIO; itens[novo].caminho[0] = 0; } // fila cheia
       }
     }
   }
   if (!saida) tex_n_falta++;
   SDL_UnlockMutex(mtx);
+  texDelAplicar(&del);
   return saida;
 }
 
@@ -4261,10 +4498,16 @@ const char *tex_arquivo(const char *url) {
   if (strncmp(url, "http://", 7) && strncmp(url, "https://", 8)) return url;
   if (!dirCache[0]) return NULL;
   nomeDeCache(url, local, sizeof local);
+#ifndef __EMSCRIPTEN__
+  if (cachearte_nativo_indice_pronto() && !cachearte_nativo_indice_tem(local)) goto ausente;
+#endif
   f = fopen(local, "rb");
   if (f) { fseek(f, 0, SEEK_END); n = ftell(f); fclose(f); }
   // Mesmo piso de garantirLocal: abaixo disso e pagina de erro, nao arquivo.
   if (n > 512) return local;
+#ifndef __EMSCRIPTEN__
+ausente:
+#endif
   // O ARQUIVO SUMIU, MAS ERA GIF (#141): o "limite conhecido" da nota acima.
   // A poda (podarCacheDisco) apaga o arquivo e o item continua PRONTO com a
   // textura de um quadro — o pedido la embaixo so encostaria no LRU, e o
@@ -4301,12 +4544,15 @@ const char *tex_arquivo(const char *url) {
 }
 
 int tex_cores(const char *caminho, unsigned char out[16*16*4]) {
-  int tem = 0;
-  if (!mtx || !caminho) return 0;
+  int tem = 0, i;
+  unsigned long h;
+  if (!mtx || !caminho || !*caminho) return 0;
+  h = hashCaminho(caminho);
   SDL_LockMutex(mtx);
-  for (int i = 0; i < nMax; i++) if (!strcmp(itens[i].caminho, caminho) &&
-      (itens[i].estado == PRONTO || itens[i].estado == DECODIFICADO)) {
-    memcpy(out, itens[i].cores, sizeof itens[i].cores); tem = 1; break;
+  i = acharIndice(caminho, h);
+  if (i >= 0 && (itens[i].estado == PRONTO || itens[i].estado == DECODIFICADO)) {
+    memcpy(out, itens[i].cores, sizeof itens[i].cores);
+    tem = 1;
   }
   SDL_UnlockMutex(mtx);
   return tem;
@@ -4570,20 +4816,11 @@ static int publicarEnvio(int alvo, GLuint t, SDL_Surface *sup, Uint32 uploadEm,
            hashCaminho(uploadPath), (unsigned)glMs, (unsigned)mipMs, (unsigned)warmMs);
   glMs += SDL_GetTicks() - mipEm;
 
+  TexDelLote del;
+  del.n = 0;
   SDL_LockMutex(mtx);
-    // PROMOCAO VAZAVA. Quando a mesma arte e pedida com um teto maior (poster a
-    // 288 e depois heroi a 1920), o item volta a PENDENTE e passa por aqui de
-    // novo — e esta linha sobrescrevia `tex` sem apagar a textura antiga e
-    // SOMAVA os bytes novos sem subtrair os velhos.
-    //
-    // Duas consequencias, as duas silenciosas: uma textura orfa ficava na GPU a
-    // cada promocao, e `bytesUsados` so crescia com bytes-fantasma. Com o
-    // orcamento inflado, podar() passava a despejar cada vez mais cedo — ate
-    // despejar arte que estava na tela, um quadro depois de ela subir. Era mais
-    // uma fonte de "poster que some".
   if (itens[alvo].tex) {
-    gfx_tex_esquecer(itens[alvo].tex);
-    glDeleteTextures(1, &itens[alvo].tex);
+    texDelAdicionar(&del, itens[alvo].tex);
     bytesUsados -= bytesTextura(&itens[alvo]);
     if (bytesUsados < 0) bytesUsados = 0;
   }
@@ -4594,8 +4831,9 @@ static int publicarEnvio(int alvo, GLuint t, SDL_Surface *sup, Uint32 uploadEm,
   itens[alvo].urgente = 0;
   itens[alvo].falhas = 0;
   bytesUsados += bytesTextura(&itens[alvo]);
-  podar();
+  podarLote(&del);
   SDL_UnlockMutex(mtx);
+  texDelAplicar(&del);
   { long uploadBytes = (long)sup->w * sup->h * 4;
     Uint32 uploadMs = SDL_GetTicks() - uploadEm;
     liberarSup(sup);
@@ -4730,11 +4968,14 @@ int tex_bombear(int max_por_quadro) {
       // Publication releases the old texture only after allocating the new one.
       // Charge both on every platform, including promotions.
       long lim = limiteBytes();
+      TexDelLote del;
+      del.n = 0;
       while (bytesUsados + extra > lim)
-        if (despejar(0) < 0) break;
+        if (despejarLote(0, &del) < 0) break;
       if (bytesUsados + extra > lim) {
         blocked[alvo] = 1;  // Retry next frame; smaller uploads may still fit.
         SDL_UnlockMutex(mtx);
+        texDelAplicar(&del);
         continue;
       }
       sup = s;
@@ -4742,8 +4983,11 @@ int tex_bombear(int max_por_quadro) {
       snprintf(uploadPath, sizeof uploadPath, "%s", itens[alvo].caminho);
       // Grande: a superficie FICA no item durante o envio em faixas.
       if ((long)sup->w * sup->h * 4 <= NV_TEX_FAIXA_BYTES) itens[alvo].sup = NULL;
+      SDL_UnlockMutex(mtx);
+      texDelAplicar(&del);
+    } else {
+      SDL_UnlockMutex(mtx);
     }
-    SDL_UnlockMutex(mtx);
     if (!sup) break;
 
     if (filaEm) {

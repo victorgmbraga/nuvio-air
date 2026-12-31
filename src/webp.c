@@ -600,6 +600,54 @@ static void abrir(void) {
   }
 }
 
+// Decodifica diretamente para a memoria externa da SDL_Surface (zero-copy),
+// escalando dentro do decoder quando largMax > 0 && w > largMax.
+static SDL_Surface *decodificarDireto(const unsigned char *dados, size_t n, int largMax,
+                                      int *ow, int *oh) {
+  int w = 0, h = 0, dw, dh;
+  WpConfig cfg;
+  SDL_Surface *s;
+  pthread_once(&abrirUmaVez, abrir);
+  // WebP animado (VP8X + ANIM) segue por primeiroQuadro().
+  if (n >= 30 && !memcmp(dados + 12, "VP8X", 4) && (dados[20] & 0x02)) return NULL;
+  if (!pCfgInit || !pInfo || !pInfo(dados, n, &w, &h) || w < 1 || h < 1) return NULL;
+  if (ow) *ow = w;
+  if (oh) *oh = h;
+  if (largMax > 0 && w > largMax) {
+    dw = largMax;
+    dh = (int)(((long)h * dw + w / 2) / w);
+    if (dh < 1) dh = 1;
+  } else {
+    dw = w;
+    dh = h;
+  }
+  memset(&cfg, 0, sizeof cfg);
+  if (!pCfgInit(&cfg, WP_ABI)) {
+    if (__sync_bool_compare_and_swap(&escalaAvisada, 0, 1))
+      printf("[webp] libwebp recusou o ABI %#x: sem escala no decoder\n", WP_ABI);
+    return NULL;
+  }
+  s = nv_superficie(0, dw, dh, 32, SDL_PIXELFORMAT_ABGR8888);
+  if (!s) return NULL;
+  if (dw != w) {
+    cfg.options.use_scaling   = 1;
+    cfg.options.scaled_width  = dw;
+    cfg.options.scaled_height = dh;
+  }
+  cfg.output.colorspace         = WP_MODE_RGBA;
+  cfg.output.is_external_memory = 1;
+  cfg.output.u.RGBA.rgba        = (uint8_t *)s->pixels;
+  cfg.output.u.RGBA.stride      = s->pitch;
+  cfg.output.u.RGBA.size        = (size_t)s->pitch * (size_t)dh;
+  if (pDecode(dados, n, &cfg) != 0) {
+    pFreeBuf(&cfg.output);
+    SDL_FreeSurface(s);
+    return NULL;
+  }
+  pFreeBuf(&cfg.output);
+  return s;
+}
+
 // Decodifica ja reduzido a `lw` de largura. NULL quando a API avancada nao
 // existe ou recusou (versao, memoria): o chamador cai no tamanho cheio.
 static uint8_t *decodificarEscalado(const unsigned char *dados, size_t n, int w, int h, int lw, int *lh) {
@@ -770,6 +818,11 @@ SDL_Surface *webp_carregar_larg_mem(const unsigned char *dados, size_t n, int la
   if (oh) *oh = 0;
   if (!dados || n < 16 || n > 32L * 1024 * 1024) return NULL;
   if (memcmp(dados, "RIFF", 4) || memcmp(dados + 8, "WEBP", 4)) return NULL;
+#ifndef __EMSCRIPTEN__
+  // Caminho rapido zero-copy: libwebp decodifica direto em s->pixels.
+  s = decodificarDireto(dados, n, largMax, ow, oh);
+  if (s) return s;
+#endif
   px = decodificar(dados, n, largMax, &w, &h, ow, oh);
   if (!px) return NULL;
   // ABGR8888 no SDL = bytes R,G,B,A na memoria em little-endian, que e o que

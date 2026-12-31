@@ -509,12 +509,16 @@ void cachearte_limite_bytes(long bytes) {
  * instantaneo): 447 ms por download so disso; na C9, ~10x mais lenta, e o
  * piso de ~3,9 s de persist_ms que o log mostrava em todo fetch http.
  * Aqui o nome fica no pino e a comparacao e um strcmp de 13 bytes. */
+#define NV_PIN_BALDES 1024
 typedef struct NativePin {
   char *url; char name[32]; unsigned long h;
-  int group, essential, inUse; struct NativePin *next;
+  int group, essential, inUse;
+  struct NativePin *hnext;   /* bucket por (group, url) */
+  struct NativePin *nnext;   /* bucket por name */
 } NativePin;
 static pthread_mutex_t s_native_mtx = PTHREAD_MUTEX_INITIALIZER;
-static NativePin *s_pins;
+static NativePin *s_pin_url[NV_PIN_BALDES];
+static NativePin *s_pin_name[NV_PIN_BALDES];
 static _Atomic long s_hits, s_misses, s_writes, s_errors, s_items, s_bytes;
 static _Atomic long s_essential_present;
 static _Atomic int s_inventory_running;
@@ -534,15 +538,45 @@ static void native_name(const char *url, char *name, size_t cap) {
 static const char *base_name(const char *path) {
   const char *b = strrchr(path, '/'); return b ? b + 1 : path;
 }
+static unsigned pin_url_balde(unsigned long h, int group) {
+  return (unsigned)((h ^ ((unsigned long)(unsigned)group * 2654435761UL)) & (NV_PIN_BALDES - 1));
+}
+static unsigned pin_name_balde(const char *name) {
+  unsigned long h = 5381; const unsigned char *p = (const unsigned char *)name;
+  for (; *p; p++) h = h * 33 + *p;
+  return (unsigned)(h & (NV_PIN_BALDES - 1));
+}
+static void pin_unlink_name(NativePin *target) {
+  NativePin **link = &s_pin_name[pin_name_balde(target->name)];
+  while (*link) {
+    if (*link == target) { *link = target->nnext; return; }
+    link = &(*link)->nnext;
+  }
+}
+static void pin_remove(NativePin *target) {
+  NativePin **link = &s_pin_url[pin_url_balde(target->h, target->group)];
+  while (*link) {
+    if (*link == target) { *link = target->hnext; break; }
+    link = &(*link)->hnext;
+  }
+  pin_unlink_name(target);
+  free(target->url);
+  free(target);
+}
 
 static NativePin *native_find(const char *url, int group, int create) {
+  unsigned long h = native_hash(url);
+  unsigned bu = pin_url_balde(h, group);
   NativePin *p;
-  for (p = s_pins; p; p = p->next)
-    if (p->group == group && !strcmp(p->url, url)) return p;
+  for (p = s_pin_url[bu]; p; p = p->hnext)
+    if (p->group == group && p->h == h && !strcmp(p->url, url)) return p;
   if (!create || !(p = (NativePin *)calloc(1, sizeof *p))) return NULL;
   p->url = strdup(url); if (!p->url) { free(p); return NULL; } p->group = group;
-  p->h = native_hash(url); native_name(url, p->name, sizeof p->name);
-  p->next = s_pins; s_pins = p; return p;
+  p->h = h; native_name(url, p->name, sizeof p->name);
+  p->hnext = s_pin_url[bu]; s_pin_url[bu] = p;
+  { unsigned bn = pin_name_balde(p->name);
+    p->nnext = s_pin_name[bn]; s_pin_name[bn] = p; }
+  return p;
 }
 
 /* INDICE EM MEMORIA DA PASTA DE CACHE (22/09/2026).
@@ -731,56 +765,79 @@ void cachearte_marcar(const char *url, int variante, int essencial, int emUso) {
 }
 void cachearte_marcar_grupo(int grupo, const char *url, int variante,
                             int essencial, int emUso) {
-  NativePin *p, **link; (void)variante; if (!url || !*url) return;
-  pthread_mutex_lock(&s_native_mtx); p = native_find(url, grupo, 1);
-  if (p) { p->essential = !!essencial; p->inUse = !!emUso; }
-  for (link = &s_pins; *link;) {
-    p = *link;
-    if (!p->essential && !p->inUse) { *link = p->next; free(p->url); free(p); }
-    else link = &p->next;
+  NativePin *p; (void)variante; if (!url || !*url) return;
+  pthread_mutex_lock(&s_native_mtx);
+  if (!essencial && !emUso) {
+    p = native_find(url, grupo, 0);
+    if (p) pin_remove(p);
+  } else {
+    p = native_find(url, grupo, 1);
+    if (p) { p->essential = !!essencial; p->inUse = !!emUso; }
   }
   pthread_mutex_unlock(&s_native_mtx);
 }
 void cachearte_limpar_uso(void) {
-  NativePin *p, **link; pthread_mutex_lock(&s_native_mtx);
-  for (p = s_pins; p; p = p->next) p->inUse = 0;
-  for (link = &s_pins; *link;) {
-    p = *link;
-    if (!p->essential) { *link = p->next; free(p->url); free(p); }
-    else link = &p->next;
+  unsigned b;
+  pthread_mutex_lock(&s_native_mtx);
+  for (b = 0; b < NV_PIN_BALDES; b++) {
+    NativePin **link = &s_pin_url[b];
+    while (*link) {
+      NativePin *p = *link;
+      p->inUse = 0;
+      if (!p->essential) {
+        *link = p->hnext;
+        pin_unlink_name(p);
+        free(p->url); free(p);
+      } else link = &p->hnext;
+    }
   }
   pthread_mutex_unlock(&s_native_mtx);
 }
 void cachearte_limpar_referencias(void) {
-  NativePin *p, **link; pthread_mutex_lock(&s_native_mtx);
-  for (link = &s_pins; *link;) {
-    p = *link; *link = p->next; free(p->url); free(p);
+  unsigned b;
+  pthread_mutex_lock(&s_native_mtx);
+  for (b = 0; b < NV_PIN_BALDES; b++) {
+    NativePin *p = s_pin_url[b];
+    while (p) {
+      NativePin *prox = p->hnext;
+      free(p->url); free(p);
+      p = prox;
+    }
+    s_pin_url[b] = NULL;
+    s_pin_name[b] = NULL;
   }
   pthread_mutex_unlock(&s_native_mtx);
 }
 void cachearte_limpar_referencias_grupo(int grupo) {
-  NativePin *p, **link; pthread_mutex_lock(&s_native_mtx);
-  for (link = &s_pins; *link;) {
-    p = *link;
-    if (p->group == grupo) { *link = p->next; free(p->url); free(p); }
-    else link = &p->next;
+  unsigned b;
+  pthread_mutex_lock(&s_native_mtx);
+  for (b = 0; b < NV_PIN_BALDES; b++) {
+    NativePin **link = &s_pin_url[b];
+    while (*link) {
+      NativePin *p = *link;
+      if (p->group == grupo) {
+        *link = p->hnext;
+        pin_unlink_name(p);
+        free(p->url); free(p);
+      } else link = &p->hnext;
+    }
   }
   pthread_mutex_unlock(&s_native_mtx);
 }
 /* INVENTARIO SEM VARRER A PASTA. Itens e bytes vem do indice; "essenciais
- * presentes" e uma consulta ao indice por pino essencial, O(pinos). A pasta so
- * e lida se o indice ainda nao existe, e ai num fio proprio, uma vez. Antes
- * main.c pedia isto a cada 3 s e cada pedido criava um fio que relia 3309
- * arquivos no eMMC e fazia o hash de todos os pinos por arquivo. */
+ * presentes" deduplica dentro de cada balde de nome em O(P). */
 static void publicar_inventario(void) {
-  NativePin *p; long essential = 0;
+  unsigned b; long essential = 0;
   pthread_mutex_lock(&s_native_mtx);
   pthread_mutex_lock(&s_idx_mtx);
-  for (p = s_pins; p; p = p->next) if (p->essential) {
-    NativePin *q; int first = 1;
-    for (q = s_pins; q != p; q = q->next)
-      if (q->essential && q->h == p->h && !strcmp(q->name, p->name)) { first = 0; break; }
-    if (first && *idx_achar(p->name)) essential++;
+  for (b = 0; b < NV_PIN_BALDES; b++) {
+    NativePin *p;
+    for (p = s_pin_name[b]; p; p = p->nnext) if (p->essential) {
+      NativePin *q; int first = 1;
+      for (q = s_pin_name[b]; q != p; q = q->nnext)
+        if (q->essential && q->h == p->h && !strcmp(q->name, p->name)) { first = 0; break; }
+      if (first && *idx_achar(p->name)) essential++;
+    }
   }
   atomic_store(&s_items, s_idx_n); atomic_store(&s_bytes, s_idx_bytes);
   pthread_mutex_unlock(&s_idx_mtx);
@@ -809,17 +866,19 @@ void cachearte_estatisticas_pedir(void) {
   pthread_detach(thread);
 }
 void cachearte_estatisticas(NvCacheArteStats *out) {
-  NativePin *p;
+  unsigned b;
   long expected = 0;
   if (!out) return;
-  /* Deduplica por nome de arquivo (o hash compara primeiro): o mesmo arquivo
-   * pinado pela home e pelo perfil conta uma vez, como antes. */
+  /* Deduplica por URL dentro de cada balde de nome em O(P). */
   pthread_mutex_lock(&s_native_mtx);
-  for (p = s_pins; p; p = p->next) if (p->essential) {
-    NativePin *prior; int first = 1;
-    for (prior = s_pins; prior != p; prior = prior->next)
-      if (prior->essential && prior->h == p->h && !strcmp(prior->url, p->url)) { first = 0; break; }
-    if (first) expected++;
+  for (b = 0; b < NV_PIN_BALDES; b++) {
+    NativePin *p;
+    for (p = s_pin_name[b]; p; p = p->nnext) if (p->essential) {
+      NativePin *prior; int first = 1;
+      for (prior = s_pin_name[b]; prior != p; prior = prior->nnext)
+        if (prior->essential && prior->h == p->h && !strcmp(prior->url, p->url)) { first = 0; break; }
+      if (first) expected++;
+    }
   }
   pthread_mutex_unlock(&s_native_mtx);
   out->itens = atomic_load(&s_items); out->bytes = atomic_load(&s_bytes);
@@ -838,17 +897,19 @@ void cachearte_nativo_inventario(long itens, long bytes, long essenciais_present
 }
 int cachearte_nativo_protegido(const char *path) {
   NativePin *p; const char *base; int protected = 0;
-  if (!path) return 0; base = base_name(path);
+  if (!path) return 0;
+  base = base_name(path);
   pthread_mutex_lock(&s_native_mtx);
-  for (p = s_pins; p; p = p->next)
+  for (p = s_pin_name[pin_name_balde(base)]; p; p = p->nnext)
     if ((p->essential || p->inUse) && !strcmp(p->name, base)) { protected = 1; break; }
   pthread_mutex_unlock(&s_native_mtx); return protected;
 }
 int cachearte_nativo_essencial(const char *path) {
   NativePin *p; const char *base; int essential = 0;
-  if (!path) return 0; base = base_name(path);
+  if (!path) return 0;
+  base = base_name(path);
   pthread_mutex_lock(&s_native_mtx);
-  for (p = s_pins; p; p = p->next)
+  for (p = s_pin_name[pin_name_balde(base)]; p; p = p->nnext)
     if (p->essential && !strcmp(p->name, base)) { essential = 1; break; }
   pthread_mutex_unlock(&s_native_mtx); return essential;
 }
