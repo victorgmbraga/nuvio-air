@@ -214,7 +214,8 @@ typedef enum {
 
 // w/h em unidades de layout. pw/ph = tamanho da textura em pixels, preenchido
 // so para linhas da camada ampliada (gfx_escala); 0 no caminho normal.
-typedef struct { GLuint tex; int w, h; int pw, ph; } TxtLinha;
+// r/g/b/a guardam a cor pedida: a textura no cache e branca e tingida por uCor.
+typedef struct { GLuint tex; int w, h; int pw, ph; unsigned char r, g, b, a; } TxtLinha;
 
 // A selecao de interface e legenda usa IDs compartilhados, mas preferencias
 // independentes. Preserve os IDs legados: ficam gravados em dados existentes.
@@ -275,6 +276,7 @@ extern int    txt_pendentes;
 // gastar orcamento. Para medir/quebrar texto; nao desenha nada.
 int  txt_largura(TxtEstilo estilo, const char *s);
 int  txt_largura_familia(TxtEstilo estilo, const char *s, TxtFamilia familia);
+int  txt_largura_enfase(TxtEstilo estilo, const char *s, TxtFamilia familia, int enfase);
 
 // `dirRecursos` e a pasta que contem fonts/. No aparelho e a pasta do app; no
 // Mac, a pasta do pacote — sem esse parametro a fonte so era procurada ao lado

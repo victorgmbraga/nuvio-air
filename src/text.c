@@ -150,14 +150,52 @@ const char *const TXT_FAMILIAS_PT[TXT_FAMILIA_N] = {
 
 static Entrada cache[MAX_LINHAS];
 
+// Ring buffer das ultimas cores pedidas por textura: compatibilidade com
+// chamadores fora de text.c que passam TxtLinha.tex direto para gfx_rect.
+#define TXT_COR_REC_N 16
+static struct { GLuint tex; unsigned char r, g, b, a; } txtCorRec[TXT_COR_REC_N];
+static int txtCorRecPos;
+static void txtCorRecRegistrar(GLuint tex, unsigned char r, unsigned char g, unsigned char b, unsigned char a) {
+  if (!tex) return;
+  for (int i = 0; i < TXT_COR_REC_N; i++)
+    if (txtCorRec[i].tex == tex) {
+      txtCorRec[i].r = r; txtCorRec[i].g = g; txtCorRec[i].b = b; txtCorRec[i].a = a;
+      return;
+    }
+  txtCorRec[txtCorRecPos].tex = tex;
+  txtCorRec[txtCorRecPos].r = r; txtCorRec[txtCorRecPos].g = g;
+  txtCorRec[txtCorRecPos].b = b; txtCorRec[txtCorRecPos].a = a;
+  txtCorRecPos = (txtCorRecPos + 1) % TXT_COR_REC_N;
+}
+static void txtCorRecEsquecer(GLuint tex) {
+  if (!tex) { memset(txtCorRec, 0, sizeof txtCorRec); return; }
+  for (int i = 0; i < TXT_COR_REC_N; i++) if (txtCorRec[i].tex == tex) txtCorRec[i].tex = 0;
+}
+static int txtCorDaTex(GLuint tex, float rgba[4]) {
+  for (int i = 0; i < TXT_COR_REC_N; i++)
+    if (txtCorRec[i].tex == tex) {
+      rgba[0] = txtCorRec[i].r / 255.0f;
+      rgba[1] = txtCorRec[i].g / 255.0f;
+      rgba[2] = txtCorRec[i].b / 255.0f;
+      rgba[3] = txtCorRec[i].a / 255.0f;
+      return 1;
+    }
+  return 0;
+}
+static void bordaPoolInvalidarTex(GLuint tex);
+static void blocoCacheLimpar(void);
+
 static void limparCacheTexto(void) {
   for (int i = 0; i < MAX_LINHAS; i++) {
-    if (cache[i].ocupado && cache[i].linha.tex) {
+    if (cache[i].ocupado == 1 && cache[i].linha.tex) {
       gfx_tex_esquecer(cache[i].linha.tex);
       glDeleteTextures(1, &cache[i].linha.tex);
     }
     memset(&cache[i], 0, sizeof cache[i]);
   }
+  txtCorRecEsquecer(0);
+  bordaPoolInvalidarTex(0);
+  blocoCacheLimpar();
 }
 
 void txt_definir_fonte_interface(TxtFamilia familia) {
@@ -635,8 +673,29 @@ static Escrita escritaDe(Uint32 cp) {
 static int carregarFamilia(TxtFamilia familia);
 static void abrirEstiloCamada(TxtFamilia familia, int i);
 static void camadaAtualizar(void);
-// Alvo de composicao do contorno da legenda (ver txt_desenhar_borda).
-static GfxMini bordaMini;
+// Pool de alvos de composicao do contorno da legenda (ver txt_desenhar_borda).
+#define BORDA_POOL 4
+typedef struct {
+  GfxMini mini;
+  GLuint tex;
+  unsigned char r, g, b, a;
+  int mw, mh;
+  float esc, escCamada;
+  unsigned long uso;
+  int valido;
+} BordaSlot;
+static BordaSlot bordaPool[BORDA_POOL];
+static unsigned long bordaRelogio;
+static void bordaPoolInvalidarTex(GLuint tex) {
+  for (int i = 0; i < BORDA_POOL; i++)
+    if (!tex || bordaPool[i].tex == tex) bordaPool[i].valido = 0;
+}
+static void bordaPoolEncerrar(void) {
+  for (int i = 0; i < BORDA_POOL; i++) {
+    gfx_mini_liberar(&bordaPool[i].mini);
+    memset(&bordaPool[i], 0, sizeof bordaPool[i]);
+  }
+}
 
 // Quantos caracteres da linha `s` a fonte NAO desenha, e o primeiro deles em
 // *primeiro. Conta so o que faz falta: ASCII nunca, os DECORATIVOS que a fonte
@@ -720,7 +779,7 @@ static unsigned lgRelogio;
 #define AR_FONTES 8
 static struct { TTF_Font *f; unsigned char viu[(AR_N + 7) / 8], tem[(AR_N + 7) / 8]; } arMem[AR_FONTES];
 static TTF_Font *arLogada;
-static void fdEsquecer(void) { memset(fdMem, 0, sizeof fdMem); memset(lgMem, 0, sizeof lgMem); memset(arMem, 0, sizeof arMem); arLogada = NULL; }
+static void fdEsquecer(void) { memset(fdMem, 0, sizeof fdMem); memset(lgMem, 0, sizeof lgMem); memset(arMem, 0, sizeof arMem); arLogada = NULL; blocoCacheLimpar(); }
 
 // Fonte com que a linha `s` deve ser desenhada. Devolve a principal quando ela
 // da conta — que e o caso da esmagadora maioria das linhas.
@@ -1276,15 +1335,19 @@ static void fecharCamadaAmpliada(int k) {
         if (reservasCam[k][e][c][i]) { TTF_CloseFont(reservasCam[k][e][c][i]); reservasCam[k][e][c][i] = NULL; }
   memset(reservaFalhouCam[k], 0, sizeof reservaFalhouCam[k]);
   // Remove only this factor and floor policy from the text cache.
+  // Usa tombstone (ocupado = 2) para nao quebrar correntes de sondagem linear.
   snprintf(pre, sizeof pre, "E%dF%d:", (int)(escCamSlot[k] * 100.0f + 0.5f), pisoCam[k]);
   np = strlen(pre);
   for (int i = 0; i < MAX_LINHAS; i++)
-    if (cache[i].ocupado && escCamSlot[k] > 0.0f && !strncmp(cache[i].chave, pre, np)) {
+    if (cache[i].ocupado == 1 && escCamSlot[k] > 0.0f && !strncmp(cache[i].chave, pre, np)) {
       if (cache[i].linha.tex) {
+        txtCorRecEsquecer(cache[i].linha.tex);
+        bordaPoolInvalidarTex(cache[i].linha.tex);
         gfx_tex_esquecer(cache[i].linha.tex);
         glDeleteTextures(1, &cache[i].linha.tex);
       }
       memset(&cache[i], 0, sizeof cache[i]);
+      cache[i].ocupado = 2;
     }
   escCamSlot[k] = 0.0f;
   fdEsquecer();
@@ -1443,6 +1506,7 @@ int txt_iniciar(const char *dirRecursos, float escala) {
     } }
 
   marco("fontes: inicio");
+  gfx_definir_cor_texto_fn(txtCorDaTex);
   const TxtFamilia fallback[] = { TXT_FAMILIA_INTER, TXT_FAMILIA_LG, TXT_FAMILIA_DROID };
   for (int i = 0; i < (int)(sizeof fallback / sizeof fallback[0]); i++)
     if (carregarFamilia(fallback[i])) {
@@ -1459,10 +1523,11 @@ int txt_iniciar(const char *dirRecursos, float escala) {
 }
 
 void txt_encerrar(void) {
+  gfx_definir_cor_texto_fn(NULL);
   for (int k = 0; k < TXT_NCAM; k++) importadasFechar(k);
   importadasRevisao = 0;
   arabeBoldFechar();
-  gfx_mini_liberar(&bordaMini);
+  bordaPoolEncerrar();
   limparCacheTexto();
   // ORDEM: a fonte primeiro, o RWops depois, o buffer por ultimo. A face do
   // FreeType ainda referencia o stream, e o stream, os bytes.
@@ -1713,75 +1778,95 @@ static SDL_Surface *rasterLinha(TxtEstilo estilo, const char *s, SDL_Color cor,
                                 TxtFamilia familia, int enfase);
 static SDL_Surface *rasterTracking(TxtEstilo estilo, const char *s, SDL_Color cor,
                                    TxtFamilia familia, float trk, float *larg);
+static void montarChaveCache(char chave[288], const char *pre, TxtFamilia familia,
+                             TxtEstilo estilo, int enfase, int varCjk, const char *s) {
+  if (camada)
+    snprintf(chave, 288, "%sE%dF%d:%d:%d:%d:%d|%.232s", pre, (int)(escCam * 100.0f + 0.5f),
+             pisoCam[camada], (int)familia, (int)estilo, enfase & 3, varCjk, s);
+  else
+    snprintf(chave, 288, "%s%d:%d:%d:%d|%.238s", pre, (int)familia,
+             (int)estilo, enfase & 3, varCjk, s);
+}
+static unsigned long hashChaveCache(const char *chave) {
+  unsigned long h = 2166136261UL;
+  for (const char *p = chave; *p; p++) { h ^= (unsigned char)*p; h *= 16777619UL; }
+  return h;
+}
+static int buscarCache(const char *chave, unsigned long h, int *livreOut) {
+  int livre = -1;
+  for (int k = 0; k < MAX_LINHAS; k++) {
+    int i = (int)((h + (unsigned long)k) % MAX_LINHAS);
+    if (cache[i].ocupado == 0) { if (livre < 0) livre = i; break; }
+    if (cache[i].ocupado == 2) { if (livre < 0) livre = i; continue; }
+    if (cache[i].hash == h && strcmp(cache[i].chave, chave) == 0) return i;
+  }
+  if (livreOut) *livreOut = livre;
+  return -1;
+}
+static TxtLinha linhaComCor(TxtLinha base, int r, int g, int b, int a) {
+  base.r = (unsigned char)(r & 255);
+  base.g = (unsigned char)(g & 255);
+  base.b = (unsigned char)(b & 255);
+  base.a = (unsigned char)(a ? (a & 255) : 255);
+  txtCorRecRegistrar(base.tex, base.r, base.g, base.b, base.a);
+  return base;
+}
+
 // `trk` != NULL: a linha de txt_tracking, letra a letra com *trk entre elas,
 // numa textura so (a largura volta em *larg).
 static TxtLinha linhaCache(TxtEstilo estilo, const char *s, int r, int g, int b,
                            int a, TxtFamilia familia, int enfase,
                            const float *trk, float *larg) {
-  TxtLinha vazia = {0, 0, 0, 0, 0};
-  char limpo[1024], pre[16] = "";
+  TxtLinha vazia = {0, 0, 0, 0, 0, 255, 255, 255, 255};
+  char limpo[1024], pre[16] = "", chave[288];
+  int varCjk, livre = -1, hit;
+  unsigned long h;
   if (larg) *larg = 0.0f;
   camadaAtualizar();
   importadasAtualizar();
   if (!familiaImportada(familia) && (familia < TXT_FAMILIA_INTER || familia >= TXT_FAMILIA_N))
     familia = TXT_FAMILIA_INTER;
-  if (!s || !*s || estilo < 0 || estilo >= TXT_NFONTES ||
-      !fonteDe(familia, estilo, s)) return vazia;
+  if (!s || !*s || estilo < 0 || estilo >= TXT_NFONTES) return vazia;
+  if (trk) snprintf(pre, sizeof pre, "T%d|", (int)(*trk * 100.0f + (*trk < 0 ? -0.5f : 0.5f)));
 
-  // ANTES DA CHAVE do cache, para que a linha limpa seja a linha guardada: duas
-  // entradas que diferem so por um emoji que ninguem desenha passam a ser a
-  // mesma, o que tambem alivia a tabela na tela de fontes.
-  // Vale para TODA familia da interface (#186): a limpeza decide por glifo, entao
-  // o simbolo que a face sabe desenhar fica; so o que viraria quadrado sai. Ela
-  // era so da Inter, e com "LG Display" ou "Droid Sans" o ⚡ dos nomes de fonte
-  // de addon aparecia como caixa.
-  // Por letra, cada letra e limpa com a fonte dela (rasterTracking).
-  if (!trk) {
-    TTF_Font *fl = fonteDe(familia, estilo, s), *a1, *a2;
-    altDe(familia, estilo, fl, &a1, &a2);
-    s = semDecorativoSemGlifo(fl, a1, a2, s, limpo, sizeof limpo);
-    if (!*s) return vazia;
-  } else snprintf(pre, sizeof pre, "T%d|", (int)(*trk * 100.0f + (*trk < 0 ? -0.5f : 0.5f)));
-
-  char chave[288];
-  // A VARIANTE CJK entra na chave: o mesmo hanzi tem forma de japones, de chines
-  // simplificado e de tradicional (ver Escrita), e trocar o idioma da interface
-  // nao pode devolver a textura da lingua anterior.
-  if (camada)
-    snprintf(chave, sizeof chave, "%sE%dF%d:%d:%d:%d:%d|%02x%02x%02x|%.226s", pre, (int)(escCam * 100.0f + 0.5f), pisoCam[camada],
-             (int)familia, (int)estilo, enfase & 3, (int)variacaoCjk(), r & 255, g & 255, b & 255, s);
-  else
-    snprintf(chave, sizeof chave, "%s%d:%d:%d:%d|%02x%02x%02x|%.232s", pre, (int)familia,
-             (int)estilo, enfase & 3, (int)variacaoCjk(), r & 255, g & 255, b & 255, s);
-
-  // Hash da chave para evitar o strcmp em quase todas as entradas: a busca
-  // roda para CADA linha de CADA quadro, e comparar 288 bytes centenas de
-  // vezes por quadro custa mais que o desenho.
-  unsigned long h = 2166136261UL;
-  { const char *p = chave;
-    for (; *p; p++) { h ^= (unsigned char)*p; h *= 16777619UL; } }
-
-  // Sondagem a partir de h % MAX_LINHAS, e nao varredura das 256 entradas.
-  // Esta busca roda para CADA linha de CADA quadro; a varredura completa
-  // custava em media 128 comparacoes por acerto. Sondando do ponto do hash o
-  // acerto sai nas primeiras casas, e a busca PARA no primeiro slot vazio:
-  // quem foi inserido por esta mesma regra nunca esta depois de um buraco.
-  //
-  // O despejo LRU pode abrir um buraco no meio de uma corrente antiga; o
-  // efeito e no maximo uma rerasterizacao daquela linha (que entra de novo
-  // mais perto do hash), nunca resultado errado — a chave e conferida por
-  // strcmp de qualquer forma.
-  int livre = -1;
-  for (int k = 0; k < MAX_LINHAS; k++) {
-    int i = (int)((h + (unsigned long)k) % MAX_LINHAS);
-    if (!cache[i].ocupado) { livre = i; break; }
-    if (cache[i].hash == h && strcmp(cache[i].chave, chave) == 0) {
-      cache[i].uso = ++relogio;
-      cache[i].quadroUso = quadroTxt;
-      if (larg) *larg = cache[i].larg;
-      return cache[i].linha;
-    }
+  // Consulta o cache ANTES de fonteDe() e semDecorativoSemGlifo(): no caminho
+  // quente (acertos de texto), pula completamente a varredura de glifos.
+  // A cor RGB nao entra mais na chave: a textura e rasterizada em branco e
+  // tingida por uCor no shader GFX_TEXTO.
+  varCjk = (int)variacaoCjk();
+  montarChaveCache(chave, pre, familia, estilo, enfase, varCjk, s);
+  h = hashChaveCache(chave);
+  hit = buscarCache(chave, h, &livre);
+  if (hit >= 0) {
+    cache[hit].uso = ++relogio;
+    cache[hit].quadroUso = quadroTxt;
+    if (larg) *larg = cache[hit].larg;
+    return linhaComCor(cache[hit].linha, r, g, b, a);
   }
+
+  // Miss: resolve fonte UMA unica vez e aplica limpeza de decorativos sem glifo.
+  { TTF_Font *fl = fonteDe(familia, estilo, s);
+    if (!fl) return vazia;
+    if (!trk) {
+      TTF_Font *a1, *a2;
+      const char *sLimpo;
+      altDe(familia, estilo, fl, &a1, &a2);
+      sLimpo = semDecorativoSemGlifo(fl, a1, a2, s, limpo, sizeof limpo);
+      if (!*sLimpo) return vazia;
+      if (sLimpo != s && strcmp(sLimpo, s) != 0) {
+        s = sLimpo;
+        montarChaveCache(chave, pre, familia, estilo, enfase, varCjk, s);
+        h = hashChaveCache(chave);
+        livre = -1;
+        hit = buscarCache(chave, h, &livre);
+        if (hit >= 0) {
+          cache[hit].uso = ++relogio;
+          cache[hit].quadroUso = quadroTxt;
+          if (larg) *larg = cache[hit].larg;
+          return linhaComCor(cache[hit].linha, r, g, b, a);
+        }
+      }
+    } }
 
   // Orcamento estourado: devolve vazio e tenta de novo no proximo quadro. A
   // linha aparece com um quadro de atraso em vez de travar o atual.
@@ -1797,27 +1882,34 @@ static TxtLinha linhaCache(TxtEstilo estilo, const char *s, int r, int g, int b,
     // acontece no maximo TXT_POR_QUADRO vezes por quadro, nao por linha.
     unsigned long menor = ~0UL;
     for (int i = 0; i < MAX_LINHAS; i++)
-      if (cache[i].ocupado && cache[i].quadroUso != quadroTxt &&
+      if (cache[i].ocupado == 1 && cache[i].quadroUso != quadroTxt &&
           cache[i].uso < menor) {
         menor = cache[i].uso;
         slot = i;
       }
   }
   if (slot < 0) { txt_pendentes++; return vazia; }
-  if (cache[slot].ocupado) txt_despejos++;
-  if (cache[slot].ocupado && cache[slot].linha.tex) {
+  int eraOcupado = cache[slot].ocupado != 0;
+  if (cache[slot].ocupado == 1) txt_despejos++;
+  if (cache[slot].ocupado == 1 && cache[slot].linha.tex) {
     // avisa o gfx: o nome pode ser reutilizado pelo glGenTextures logo abaixo
+    txtCorRecEsquecer(cache[slot].linha.tex);
+    bordaPoolInvalidarTex(cache[slot].linha.tex);
     gfx_tex_esquecer(cache[slot].linha.tex);
     glDeleteTextures(1, &cache[slot].linha.tex);
   }
 
   Uint64 t0 = SDL_GetPerformanceCounter();
-  SDL_Color cor = { (Uint8)r, (Uint8)g, (Uint8)b, (Uint8)a };
+  SDL_Color cor = { 255, 255, 255, 255 };
   float w = 0.0f;
   SDL_Surface *cv = trk ? rasterTracking(estilo, s, cor, familia, *trk, &w)
                         : rasterLinha(estilo, s, cor, familia, enfase);
-  // O slot ja perdeu a textura: sem linha nova ele sai da tabela.
-  if (!cv) { cache[slot].ocupado = 0; return vazia; }
+  // O slot ja perdeu a textura: preserva tombstone se pertencia a uma cadeia.
+  if (!cv) {
+    cache[slot].linha.tex = 0;
+    cache[slot].ocupado = eraOcupado ? 2 : 0;
+    return vazia;
+  }
 
   GLuint t; glGenTextures(1, &t); glBindTexture(GL_TEXTURE_2D, t);
   glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, cv->w, cv->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, cv->pixels);
@@ -1830,6 +1922,7 @@ static TxtLinha linhaCache(TxtEstilo estilo, const char *s, int r, int g, int b,
   cache[slot].ocupado = 1;
   cache[slot].hash = h;
   strncpy(cache[slot].chave, chave, sizeof cache[slot].chave - 1);
+  cache[slot].chave[sizeof cache[slot].chave - 1] = 0;
   // Medida em unidades de LAYOUT, nao em pixeis do buffer.
   cache[slot].linha.tex = t;
   cache[slot].linha.w = (int)(cv->w / ESC_T + 0.5f);
@@ -1838,13 +1931,15 @@ static TxtLinha linhaCache(TxtEstilo estilo, const char *s, int r, int g, int b,
   // exato do glifo (txt_desenhar_alpha), e nao em w*s arredondado.
   cache[slot].linha.pw = camada ? cv->w : 0;
   cache[slot].linha.ph = camada ? cv->h : 0;
+  cache[slot].linha.r = 255; cache[slot].linha.g = 255;
+  cache[slot].linha.b = 255; cache[slot].linha.a = 255;
   cache[slot].larg = w;
   txt_rasterizadas++;
   txt_ms += (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / (double)SDL_GetPerformanceFrequency();
   cache[slot].uso = ++relogio;
   cache[slot].quadroUso = quadroTxt;
   SDL_FreeSurface(cv);
-  return cache[slot].linha;
+  return linhaComCor(cache[slot].linha, r, g, b, a);
 }
 
 static TxtLinha linhaFamilia(TxtEstilo estilo, const char *s, int r, int g,
@@ -2032,6 +2127,10 @@ int txt_largura_familia(TxtEstilo estilo, const char *s, TxtFamilia familia) {
   if (!TTF_WasInit()) return 0;
   return larguraLinha(estilo, s, familia, 0);
 }
+int txt_largura_enfase(TxtEstilo estilo, const char *s, TxtFamilia familia, int enfase) {
+  if (!TTF_WasInit()) return 0;
+  return larguraLinha(estilo, s, familia, enfase);
+}
 int txt_largura(TxtEstilo estilo, const char *s) {
   return txt_largura_familia(estilo, i18n(s), fonteInterface);
 }
@@ -2087,19 +2186,16 @@ void txt_desenhar_peso(TxtLinha l, float x, float y, float alpha, float peso) {
   if (camada && l.pw > 0) { r.w = (float)l.pw / ESC_T; r.h = (float)l.ph / ESC_T; }
   float width = r.w;
   r.w += d2 >= 0 ? d2 : (d1 >= 0 ? d1 : 0);
+  float aa = (l.a ? l.a / 255.0f : 1.0f) * alpha;
   gfx_rect(r, l.tex, GFX_TEXTO, 0, -width / r.w,
            d1 >= 0 ? d1 / width : -1, d2 >= 0 ? d2 / width : -1,
-           1, 1, 1, alpha);
+           l.r / 255.0f, l.g / 255.0f, l.b / 255.0f, aa);
 }
 
-// CONTORNO COMPOSTO, nao empilhado. As 8 estampas da borda se cobrem nas
-// bordas retas do glifo (uma coluna de 2 px e vista por 3 delas, um canto
-// por todas): estampar cada uma com o `alpha` do usuario compoe a cobertura
-// sobreposta N vezes — com a legenda a 25% o miolo do anel sai a ~58% e o
-// canto a ~90%, muito mais escuro que o pedido, em qualquer fade. Por isso
-// o contorno e composto OPACO num alvo proprio (um GfxMini 1:1 em pixel de
-// tela) e so entao desenhado UMA vez com `alpha`: a cobertura final e a de
-// um unico desenho. Sem FBO (alvo indisponivel) volta ao empilhado de antes.
+// CONTORNO COMPOSTO, nao empilhado. Usa um pool de 4 GfxMini com capacidade
+// arredondada e cache por (tex, cor, tamanho, escala): legendas de 2+ linhas
+// com larguras diferentes nao recriam FBOs a cada linha e reutilizam o contorno
+// pronto entre quadros.
 void txt_desenhar_borda(TxtLinha b, float x, float y, int borda, float alpha) {
   static const int dir[8][2] = { {-1,-1}, {0,-1}, {1,-1}, {-1,0}, {1,0}, {-1,1}, {0,1}, {1,1} };
   int i;
@@ -2107,15 +2203,57 @@ void txt_desenhar_borda(TxtLinha b, float x, float y, int borda, float alpha) {
   if (!b.tex || alpha <= 0.0f) return;
   const float m = 4.f;  // margem para a estampa de +-2 e o canto AA
   float esc = gfx_px_por_unidade();
+  float escC = gfx_escala();
   int mw = (int)((b.w + 2.f * m) * esc + 0.5f), mh = (int)((b.h + 2.f * m) * esc + 0.5f);
-  if (esc <= 0.0f || mw < 4 || mh < 4 || !gfx_mini_alvo(&bordaMini, mw, mh)) {
+  if (esc <= 0.0f || mw < 4 || mh < 4 || gfx_mini_ativo()) {
     for (i = 0; i < 8; i++) txt_desenhar_alpha(b, x + dir[i][0] * 2.f, y + dir[i][1] * 2.f, alpha);
     return;
   }
-  gfx_mini_comecar(&bordaMini, x - m, y - m, esc);
-  for (i = 0; i < 8; i++) txt_desenhar_alpha(b, x + dir[i][0] * 2.f, y + dir[i][1] * 2.f, 1.0f);
+  // 1) Cache hit exato no pool: o contorno ja esta composto no FBO.
+  int slot = -1;
+  for (i = 0; i < BORDA_POOL; i++) {
+    BordaSlot *s = &bordaPool[i];
+    if (s->valido && s->mini.fbo && s->tex == b.tex &&
+        s->r == b.r && s->g == b.g && s->b == b.b && s->a == b.a &&
+        s->mw == mw && s->mh == mh && s->esc == esc && s->escCamada == escC) {
+      s->uso = ++bordaRelogio;
+      camadaAtualizar();
+      gfx_mini_desenhar(&s->mini,
+                        (GfxRect){ encaixa(x) - m, encaixa(y) - m,
+                                   (float)s->mini.w / esc, (float)s->mini.h / esc },
+                        0.0f, alpha);
+      return;
+    }
+  }
+  // 2) Escolhe slot livre ou LRU; reutiliza FBO se ja comporta (mw, mh) sem
+  // desperdicarmos demais, evitando glDeleteFramebuffers/glGenFramebuffers.
+  int capW = (mw + 63) & ~63, capH = (mh + 31) & ~31;
+  for (i = 0; i < BORDA_POOL; i++) if (!bordaPool[i].mini.fbo) { slot = i; break; }
+  if (slot < 0) {
+    unsigned long menor = ~0UL;
+    for (i = 0; i < BORDA_POOL; i++)
+      if (bordaPool[i].uso < menor) { menor = bordaPool[i].uso; slot = i; }
+  }
+  BordaSlot *s = &bordaPool[slot];
+  if (!s->mini.fbo || s->mini.w < mw || s->mini.h < mh ||
+      s->mini.w > capW * 2 || s->mini.h > capH * 2) {
+    if (!gfx_mini_alvo(&s->mini, capW, capH)) {
+      s->valido = 0;
+      for (i = 0; i < 8; i++) txt_desenhar_alpha(b, x + dir[i][0] * 2.f, y + dir[i][1] * 2.f, alpha);
+      return;
+    }
+  }
+  gfx_mini_comecar(&s->mini, 0.0f, 0.0f, esc);
+  for (i = 0; i < 8; i++) txt_desenhar_alpha(b, m + dir[i][0] * 2.f, m + dir[i][1] * 2.f, 1.0f);
   gfx_mini_terminar();
-  gfx_mini_desenhar(&bordaMini, (GfxRect){ x - m, y - m, (float)mw / esc, (float)mh / esc }, 0.0f, alpha);
+  s->tex = b.tex; s->r = b.r; s->g = b.g; s->b = b.b; s->a = b.a;
+  s->mw = mw; s->mh = mh; s->esc = esc; s->escCamada = escC;
+  s->uso = ++bordaRelogio; s->valido = 1;
+  camadaAtualizar();
+  gfx_mini_desenhar(&s->mini,
+                    (GfxRect){ encaixa(x) - m, encaixa(y) - m,
+                               (float)s->mini.w / esc, (float)s->mini.h / esc },
+                    0.0f, alpha);
 }
 
 void txt_desenhar_tom(TxtLinha l, float x, float y, float cr, float cg, float cb, float alpha) {
@@ -2128,7 +2266,25 @@ void txt_desenhar_tom(TxtLinha l, float x, float y, float cr, float cg, float cb
   extern void estatvivo_teste_texto(GfxRect r);
   if (alpha > 0.5f) estatvivo_teste_texto(r);
 #endif
-  gfx_rect(r, l.tex, GFX_TEXTO, 0, cr != 1 || cg != 1 || cb != 1, 0, 0.0f, cr, cg, cb, alpha);
+  float rr = (l.r / 255.0f) * cr, gg = (l.g / 255.0f) * cg, bb = (l.b / 255.0f) * cb;
+  float aa = (l.a ? l.a / 255.0f : 1.0f) * alpha;
+  gfx_rect(r, l.tex, GFX_TEXTO, 0, 1.0f, 0, 0.0f, rr, gg, bb, aa);
+}
+
+static float larguraTracking(TxtEstilo estilo, const char *s, TxtFamilia familia, float trk) {
+  const unsigned char *p = (const unsigned char *)s;
+  float lx = 0.0f;
+  int n = 0;
+  while (*p && n < 128) {
+    char c[5];
+    int k = 0, nb = (*p & 0xF8) == 0xF0 ? 4 : (*p & 0xF0) == 0xE0 ? 3 : (*p & 0xE0) == 0xC0 ? 2 : 1;
+    while (k < nb && p[k]) { c[k] = (char)p[k]; k++; }
+    c[k] = 0; p += k ? k : 1;
+    int gw = larguraLinha(estilo, c, familia, 0);
+    if (gw > 0) { lx += (float)gw; n++; }
+    lx += trk;
+  }
+  return lx > 0.0f ? lx - trk : 0.0f;
 }
 
 float txt_tracking(TxtEstilo estilo, const char *s, int r, int g, int b,
@@ -2136,13 +2292,18 @@ float txt_tracking(TxtEstilo estilo, const char *s, int r, int g, int b,
   float larg;
   TxtLinha l;
   if (!s || !*s) return 0.0f;
+  // Medida sem desenhar (x < 0 ou alpha <= 0): nao rasteriza nem cria textura.
+  if (x < 0.0f || alpha <= 0.0f) {
+    if (temRtl(s)) return (float)txt_largura(estilo, s);
+    return larguraTracking(estilo, s, fonteInterface, tracking);
+  }
   // RTL captions must stay a joined, reordered line; tracking individual
   // codepoints breaks Arabic shaping and reverses the reading order.
   if (temRtl(s)) {
     l = txt_linha(estilo, s, r, g, b, 255);
     larg = (float)txt_largura(estilo, s);
   } else l = linhaCache(estilo, s, r, g, b, 255, fonteInterface, 0, &tracking, &larg);
-  if (x >= 0.0f) txt_desenhar_alpha(l, x, y, alpha);
+  txt_desenhar_alpha(l, x, y, alpha);
   return larg;
 }
 
@@ -2335,32 +2496,112 @@ size_t txt_token_tam(const char *s) {
   return (size_t)((const char *)q - s);
 }
 
+// Cache LRU de quebra de linhas em txt_bloco_impl: evita retokenizar e chamar
+// txt_largura a 60 Hz em sinopses e ajudas estaticas.
+#define BLOCO_CACHE_N 64
+#define BLOCO_MAX_LIN 16
+#define BLOCO_BUF_SZ  1536
+typedef struct {
+  unsigned long long h1, h2;
+  unsigned len;
+  unsigned char estilo, fam, var, cam, ret;
+  int maxLinhas;
+  float larg;
+  int nLinhas;
+  unsigned short off[BLOCO_MAX_LIN];
+  unsigned short tam[BLOCO_MAX_LIN];
+  unsigned char linhaRet[BLOCO_MAX_LIN];
+  char buf[BLOCO_BUF_SZ];
+  unsigned long uso;
+  int ok;
+} BlocoCache;
+static BlocoCache blocoCache[BLOCO_CACHE_N];
+static unsigned long blocoRelogio;
+static void blocoCacheLimpar(void) { memset(blocoCache, 0, sizeof blocoCache); }
+static void blocoHash2(const char *s, unsigned long long *h1, unsigned long long *h2, unsigned *len) {
+  unsigned long long a = 1469598103934665603ull, b = 1099511628211ull ^ 0x9E3779B97F4A7C15ull;
+  unsigned n = 0;
+  for (const unsigned char *p = (const unsigned char *)s; *p; p++, n++) {
+    a ^= *p; a *= 1099511628211ull;
+    b = (b * 1315423911ull) ^ (*p + (b >> 2));
+  }
+  *h1 = a; *h2 = b; *len = n;
+}
+
 static float txt_bloco_impl(TxtEstilo estilo, const char *s, int r, int g, int b,
                             float x, float y, float larg, float leading,
                             float alpha, int maxLinhas, int reticencias) {
   // Mesma razao do corte: a quebra de linha e feita no texto final.
   s = i18n(s);
   if (!s || !*s) return 0.0f;
+  camadaAtualizar();
+  importadasAtualizar();
+
+  unsigned long long h1 = 0, h2 = 0;
+  unsigned slen = 0;
+  unsigned char var = (unsigned char)variacaoCjk();
+  blocoHash2(s, &h1, &h2, &slen);
+
+  // 1) Consulta o cache LRU de quebra de linhas.
+  int lru = 0;
+  unsigned long menorUso = ~0UL;
+  for (int i = 0; i < BLOCO_CACHE_N; i++) {
+    BlocoCache *bc = &blocoCache[i];
+    if (bc->ok && bc->h1 == h1 && bc->h2 == h2 && bc->len == slen &&
+        bc->estilo == (unsigned char)estilo && bc->fam == (unsigned char)fonteInterface &&
+        bc->var == var && bc->cam == (unsigned char)camada &&
+        bc->ret == (unsigned char)reticencias && bc->maxLinhas == maxLinhas &&
+        bc->larg == larg) {
+      bc->uso = ++blocoRelogio;
+      if (alpha > 0.0f) {
+        float usado = 0.0f;
+        for (int k = 0; k < bc->nLinhas; k++) {
+          if (bc->tam[k] > 0) {
+            const char *ln = bc->buf + bc->off[k];
+            if (bc->linhaRet[k])
+              desenhaBlocoLinha(estilo, ln, r, g, b, x, y + usado, larg, alpha, 1);
+            else {
+              TxtLinha l = txt_linha(estilo, ln, r, g, b, 255);
+              txt_desenhar_alpha(l, x, y + usado, alpha);
+            }
+          }
+          usado += leading;
+        }
+        return usado;
+      }
+      return (float)bc->nLinhas * leading;
+    }
+    if (!bc->ok) { if (menorUso != 0) { menorUso = 0; lru = i; } }
+    else if (bc->uso < menorUso) { menorUso = bc->uso; lru = i; }
+  }
+
+  // 2) Miss: quebra o texto, grava no slot LRU (se couber) e desenha se alpha > 0.
+  BlocoCache *dst = &blocoCache[lru];
+  int gravar = 1, bpos = 0, cLin = 0;
   char linha[512]; linha[0] = 0;
   float usado = 0.0f;
   int nLinhas = 0;
   const char *p = s;
   int espacoAntes = 1;     // o token anterior foi separado deste por espaco? (ver txt_token_tam)
+#define BLOCO_REG(txt_, isRet_) do { \
+    if (gravar) { \
+      size_t tl_ = strlen(txt_); \
+      if (cLin < BLOCO_MAX_LIN && bpos + (int)tl_ + 1 <= BLOCO_BUF_SZ) { \
+        dst->off[cLin] = (unsigned short)bpos; \
+        dst->tam[cLin] = (unsigned short)tl_; \
+        dst->linhaRet[cLin] = (unsigned char)(isRet_); \
+        memcpy(dst->buf + bpos, (txt_), tl_ + 1); \
+        bpos += (int)tl_ + 1; \
+        cLin++; \
+      } else gravar = 0; \
+    } \
+  } while (0)
   while (*p && (maxLinhas <= 0 || nLinhas < maxLinhas)) {
     // pega o proximo token (palavra, ou um caractere CJK)
     const char *ini = p;
     int quebra, espaco;
     p += txt_token_tam(p);
     size_t np = (size_t)(p - ini);
-    // QUEBRA DURA NO \n, e isto e conserto de defeito visto em foto.
-    //
-    // Este laco separava palavras SO por espaco. Um \n no meio do texto virava
-    // parte da "palavra", chegava inteiro ao TTF_RenderUTF8_Blended e saia como
-    // .notdef — o quadradinho. Quem escreveu o rodape de ajuda dos Ajustes
-    // ("Navegar\nOK Abrir\nVoltar Ir para as categorias") via tres linhas no
-    // codigo e uma linha corrida com dois quadrados na TV. O relator do issue
-    // #12 fotografou exatamente isso e eu li a foto como texto sem traducao,
-    // que era outra coisa: sao dois defeitos na mesma tela.
     quebra = (*p == '\n');
     espaco = (*p == ' ' || *p == '\n');
     while (*p == ' ' || *p == '\n') { if (*p == '\n') quebra = 1; p++; }
@@ -2369,9 +2610,11 @@ static float txt_bloco_impl(TxtEstilo estilo, const char *s, int r, int g, int b
     size_t nl = strlen(linha);
     if (nl + np + 2 >= sizeof tentativa) {
       if (reticencias) {
-        desenhaBlocoLinha(estilo, linha[0] ? linha : ini, r, g, b,
-                          x, y + usado, larg, alpha, 1);
-        return usado + leading;
+        const char *tx = linha[0] ? linha : ini;
+        BLOCO_REG(tx, 1);
+        desenhaBlocoLinha(estilo, tx, r, g, b, x, y + usado, larg, alpha, 1);
+        usado += leading; nLinhas++;
+        goto fim_bloco;
       }
       break;
     }
@@ -2383,45 +2626,46 @@ static float txt_bloco_impl(TxtEstilo estilo, const char *s, int r, int g, int b
     int mw = txt_largura(estilo, tentativa);
     if (mw > larg && linha[0]) {
       if (reticencias && maxLinhas > 0 && nLinhas + 1 >= maxLinhas) {
-        desenhaBlocoLinha(estilo, linha, r, g, b, x, y + usado, larg,
-                          alpha, 1);
-        return usado + leading;
+        BLOCO_REG(linha, 1);
+        desenhaBlocoLinha(estilo, linha, r, g, b, x, y + usado, larg, alpha, 1);
+        usado += leading; nLinhas++;
+        goto fim_bloco;
       }
       // nao coube: fecha a linha atual e recomeca com a palavra
+      BLOCO_REG(linha, 0);
       if (alpha > 0.0f) {
         TxtLinha l = txt_linha(estilo, linha, r, g, b, 255);
         txt_desenhar_alpha(l, x, y + usado, alpha);
       }
       usado += leading; nLinhas++;
-      if (maxLinhas > 0 && nLinhas >= maxLinhas) return usado;
+      if (maxLinhas > 0 && nLinhas >= maxLinhas) goto fim_bloco;
       memcpy(linha, ini, np); linha[np] = 0;
       // Separador "·" sozinho no comeco da linha nova e sobra da linha de
       // cima ("... RELEASE ·" / "· NETFLIX"): quem separa ja ficou la. Some.
       if (np == 2 && (unsigned char)ini[0] == 0xC2 && (unsigned char)ini[1] == 0xB7)
         linha[0] = 0;
       if (reticencias && txt_largura(estilo, linha) > larg) {
-        desenhaBlocoLinha(estilo, linha, r, g, b, x, y + usado, larg,
-                          alpha, 1);
-        return usado + leading;
+        BLOCO_REG(linha, 1);
+        desenhaBlocoLinha(estilo, linha, r, g, b, x, y + usado, larg, alpha, 1);
+        usado += leading; nLinhas++;
+        goto fim_bloco;
       }
     } else if (mw > larg && reticencias) {
-      // Uma palavra sem espacos pode ser maior que a coluna. O caminho normal
-      // de txt_bloco preserva o comportamento antigo; esta variante sinaliza
-      // o corte e limita o glifo por largura, inclusive em texto UTF-8 longo.
+      BLOCO_REG(ini, 1);
       desenhaBlocoLinha(estilo, ini, r, g, b, x, y + usado, larg, alpha, 1);
-      return usado + leading;
+      usado += leading; nLinhas++;
+      goto fim_bloco;
     } else {
       memcpy(linha, tentativa, nl + np + 1);
     }
-    // Fecha a linha AQUI quando o TEXTO pediu, em vez de esperar a largura
-    // acabar. `linha` pode estar vazia (dois \n seguidos): ai a linha em branco
-    // e desenhada de proposito — e o vao que quem escreveu o texto pediu.
     if (quebra && (maxLinhas <= 0 || nLinhas < maxLinhas)) {
       if (reticencias && maxLinhas > 0 && nLinhas + 1 >= maxLinhas && *p) {
-        desenhaBlocoLinha(estilo, linha, r, g, b, x, y + usado, larg,
-                          alpha, 1);
-        return usado + leading;
+        BLOCO_REG(linha, 1);
+        desenhaBlocoLinha(estilo, linha, r, g, b, x, y + usado, larg, alpha, 1);
+        usado += leading; nLinhas++;
+        goto fim_bloco;
       }
+      BLOCO_REG(linha, 0);
       if (linha[0] && alpha > 0.0f) {
         TxtLinha l = txt_linha(estilo, linha, r, g, b, 255);
         txt_desenhar_alpha(l, x, y + usado, alpha);
@@ -2432,16 +2676,28 @@ static float txt_bloco_impl(TxtEstilo estilo, const char *s, int r, int g, int b
     espacoAntes = espaco;
   }
   if (linha[0] && (maxLinhas <= 0 || nLinhas < maxLinhas)) {
-    if (reticencias && maxLinhas > 0 && *p)
-      desenhaBlocoLinha(estilo, linha, r, g, b, x, y + usado, larg,
-                        alpha, 1);
-    else {
+    if (reticencias && maxLinhas > 0 && *p) {
+      BLOCO_REG(linha, 1);
+      desenhaBlocoLinha(estilo, linha, r, g, b, x, y + usado, larg, alpha, 1);
+    } else {
+      BLOCO_REG(linha, 0);
       if (alpha > 0.0f) {
         TxtLinha l = txt_linha(estilo, linha, r, g, b, 255);
         txt_desenhar_alpha(l, x, y + usado, alpha);
       }
     }
-    usado += leading;
+    usado += leading; nLinhas++;
+  }
+fim_bloco:
+#undef BLOCO_REG
+  if (gravar && cLin == nLinhas) {
+    dst->h1 = h1; dst->h2 = h2; dst->len = slen;
+    dst->estilo = (unsigned char)estilo; dst->fam = (unsigned char)fonteInterface;
+    dst->var = var; dst->cam = (unsigned char)camada; dst->ret = (unsigned char)reticencias;
+    dst->maxLinhas = maxLinhas; dst->larg = larg; dst->nLinhas = cLin;
+    dst->uso = ++blocoRelogio; dst->ok = 1;
+  } else {
+    dst->ok = 0;
   }
   return usado;
 }
@@ -2502,8 +2758,10 @@ float txt_bloco_dir(TxtEstilo estilo, const char *s, int r, int g, int b,
 
     int mw = txt_largura(estilo, tentativa);
     if (mw > larg && linha[0]) {
-      TxtLinha l = txt_linha(estilo, linha, r, g, b, 255);
-      if (xDir >= 0.0f) txt_desenhar_alpha(l, xDir - l.w, y + usado, alpha);
+      if (alpha > 0.0f && xDir >= 0.0f) {
+        TxtLinha l = txt_linha(estilo, linha, r, g, b, 255);
+        txt_desenhar_alpha(l, xDir - l.w, y + usado, alpha);
+      }
       usado += leading; nLinhas++;
       if (maxLinhas > 0 && nLinhas >= maxLinhas) return usado;
       memcpy(linha, ini, np); linha[np] = 0;
@@ -2514,9 +2772,9 @@ float txt_bloco_dir(TxtEstilo estilo, const char *s, int r, int g, int b,
     // acabar. `linha` pode estar vazia (dois \n seguidos): ai a linha em branco
     // e desenhada de proposito — e o vao que quem escreveu o texto pediu.
     if (quebra && (maxLinhas <= 0 || nLinhas < maxLinhas)) {
-      if (linha[0]) {
+      if (linha[0] && alpha > 0.0f && xDir >= 0.0f) {
         TxtLinha l = txt_linha(estilo, linha, r, g, b, 255);
-        if (xDir >= 0.0f) txt_desenhar_alpha(l, xDir - l.w, y + usado, alpha);
+        txt_desenhar_alpha(l, xDir - l.w, y + usado, alpha);
       }
       usado += leading; nLinhas++;
       linha[0] = 0;
@@ -2524,8 +2782,10 @@ float txt_bloco_dir(TxtEstilo estilo, const char *s, int r, int g, int b,
     espacoAntes = espaco;
   }
   if (linha[0] && (maxLinhas <= 0 || nLinhas < maxLinhas)) {
-    TxtLinha l = txt_linha(estilo, linha, r, g, b, 255);
-    if (xDir >= 0.0f) txt_desenhar_alpha(l, xDir - l.w, y + usado, alpha);
+    if (alpha > 0.0f && xDir >= 0.0f) {
+      TxtLinha l = txt_linha(estilo, linha, r, g, b, 255);
+      txt_desenhar_alpha(l, xDir - l.w, y + usado, alpha);
+    }
     usado += leading;
   }
   return usado;
