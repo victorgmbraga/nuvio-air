@@ -43,6 +43,7 @@ int dts_tpk_e_url(const char *u) { (void)u; return 0; }
 #include <fcntl.h>
 #include <math.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -52,6 +53,7 @@ int dts_tpk_e_url(const char *u) { (void)u; return 0; }
 #include <strings.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/uio.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -109,6 +111,29 @@ static int enviarTudo(int s, const void *b, size_t n, volatile int *parar1, vola
     }
     if (r <= 0) return 0;
     p += r; n -= (size_t)r;
+  }
+  return 1;
+}
+
+static int enviarVetor(int s, struct iovec *iov, int iovcnt, volatile int *parar1, volatile int *parar2) {
+  int i = 0;
+  while (i < iovcnt) {
+    ssize_t r = writev(s, iov + i, iovcnt - i);
+    if (r < 0 && errno == EINTR) continue;
+    if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+      if ((parar1 && *parar1) || (parar2 && *parar2)) return 0;
+      continue;
+    }
+    if (r <= 0) return 0;
+    size_t sent = (size_t)r;
+    while (i < iovcnt && sent >= iov[i].iov_len) {
+      sent -= iov[i].iov_len;
+      i++;
+    }
+    if (i < iovcnt && sent > 0) {
+      iov[i].iov_base = (char *)iov[i].iov_base + sent;
+      iov[i].iov_len -= sent;
+    }
   }
   return 1;
 }
@@ -293,6 +318,7 @@ static void *porteiro(void *u) {
       if (np == PORT_PEND) { close(pd[0].s); free(pd[0].b); pd[0] = pd[--np]; }   // the oldest waits no more
       { struct timeval tv = { 1, 0 };   // envio em fatias de 1 s: o cancelamento e checado entre elas
         setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv); }
+      { int um = 1; setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &um, sizeof um); }
 #ifdef SO_NOSIGPIPE
       { int um = 1; setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &um, sizeof um); }
 #endif
@@ -360,6 +386,7 @@ typedef struct Sessao {
 } Sessao;
 
 static pthread_mutex_t G = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t Gcond = PTHREAD_COND_INITIALIZER;
 static Sessao *atual;
 static unsigned contador;
 static int sockLo = -1, portaLo;
@@ -584,13 +611,15 @@ static int enviarCab(Saida *o) {
 static int saidaEscrever(void *u, const unsigned char *d, int n) {
   Saida *o = u;
   char tam[16];
+  struct iovec iov[3];
   int k;
   if (!o->primeiroByte) o->primeiroByte = agoraMs();
   if (!o->cabEnviado && !enviarCab(o)) return -1;
   k = snprintf(tam, sizeof tam, "%x\r\n", (unsigned)n);
-  if (!enviarTudo(o->sock, tam, (size_t)k, &o->s->cancelar, &o->ger->parar) ||
-      !enviarTudo(o->sock, d, (size_t)n, &o->s->cancelar, &o->ger->parar) ||
-      !enviarTudo(o->sock, "\r\n", 2, &o->s->cancelar, &o->ger->parar)) return -1;
+  iov[0].iov_base = tam;       iov[0].iov_len = (size_t)k;
+  iov[1].iov_base = (void *)d; iov[1].iov_len = (size_t)n;
+  iov[2].iov_base = "\r\n";    iov[2].iov_len = 2;
+  if (!enviarVetor(o->sock, iov, 3, &o->s->cancelar, &o->ger->parar)) return -1;
   o->bytes += n;
   return n;
 }
@@ -926,6 +955,9 @@ static void *fioMemoria(void *u) {
     long rss, livre;
     Sessao *s;
     int linha = 0;
+    pthread_mutex_lock(&G);
+    while (!atual) pthread_cond_wait(&Gcond, &G);
+    pthread_mutex_unlock(&G);
     usleep(500 * 1000);
     rss = lerKb("/proc/self/status", "VmRSS");
     livre = lerKb("/proc/meminfo", "MemAvailable");
@@ -1019,6 +1051,7 @@ int dts_tpk_abrir(const char *url, const char *headers, int track, int stereo, i
   pthread_mutex_lock(&porteiroHls.m);
   atual = s;
   pthread_mutex_unlock(&porteiroHls.m);
+  pthread_cond_signal(&Gcond);
   if (pthread_create(&t, NULL, fioSonda, s) != 0) {
     pthread_mutex_lock(&porteiroHls.m); atual = NULL; pthread_mutex_unlock(&porteiroHls.m); s->refs = 0; pthread_mutex_unlock(&G); sessaoDestruir(s); return 0;
   }

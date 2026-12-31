@@ -10,6 +10,7 @@ int moviebuffer_info(DtsBufferInfo *i) { if(i) memset(i,0,sizeof *i);return 0; }
 #include <errno.h>
 #include <inttypes.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <pthread.h>
 #include <poll.h>
 #include <stdio.h>
@@ -179,8 +180,10 @@ static void *worker(void *opaque) {
       continue;
     }
     struct timeval timeout={3,0};
+    int nodelay=1;
     setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof timeout);
     setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof timeout);
+    setsockopt(fd,IPPROTO_TCP,TCP_NODELAY,&nodelay,sizeof nodelay);
     pthread_mutex_lock(&s->clients_lock);
     s->sockets[c->slot]=fd;
     if(stopped(s))shutdown(fd,SHUT_RDWR);

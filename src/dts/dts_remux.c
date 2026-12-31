@@ -134,7 +134,9 @@ static pthread_once_t logOnce = PTHREAD_ONCE_INIT;
 static void logInit(void) { av_log_set_callback(avLog); }
 
 typedef struct { AVPacket *p; int seg; } QPkt;
-typedef struct { QPkt *v; int n, cap; size_t bytes; } Q;
+typedef struct { QPkt *v; int head, n, cap; size_t bytes; } Q;
+
+static inline QPkt *qAt(Q *q, int i) { return &q->v[(q->head + i) & (q->cap - 1)]; }
 
 static atomic_size_t gQueued;
 static atomic_size_t gBudget = (size_t)QUEUE_BUDGET_MIB << 20;
@@ -160,25 +162,38 @@ static int qPush(Q *q, AVPacket *p, int seg, int video) {
   } while (!atomic_compare_exchange_weak(&gQueued, &total, total + add));
   if (q->n == q->cap) {
     int cap = q->cap ? q->cap * 2 : 64;
-    QPkt *v = realloc(q->v, (size_t)cap * sizeof *v);
+    QPkt *v = malloc((size_t)cap * sizeof *v);
     if (!v) { atomic_fetch_sub(&gQueued, add); return -1; }
-    q->v = v; q->cap = cap;
+    if (q->n > 0) {
+      int first = q->cap - q->head;
+      if (first > q->n) first = q->n;
+      memcpy(v, q->v + q->head, (size_t)first * sizeof *v);
+      if (q->n > first) memcpy(v + first, q->v, (size_t)(q->n - first) * sizeof *v);
+    }
+    free(q->v);
+    q->v = v; q->head = 0; q->cap = cap;
   }
-  q->v[q->n].p = p; q->v[q->n].seg = seg; q->n++;
+  int slot = (q->head + q->n) & (q->cap - 1);
+  q->v[slot].p = p; q->v[slot].seg = seg; q->n++;
   q->bytes += (size_t)p->size;
   return 0;
 }
 static AVPacket *qPop(Q *q) {
-  AVPacket *p = q->v[0].p;
+  AVPacket *p = q->v[q->head].p;
   q->bytes -= (size_t)p->size;
   atomic_fetch_sub(&gQueued, (size_t)p->size);
-  memmove(q->v, q->v + 1, (size_t)(q->n - 1) * sizeof *q->v);
+  q->head = (q->head + 1) & (q->cap - 1);
   q->n--;
+  if (q->n == 0) q->head = 0;
   return p;
 }
 static void qClear(Q *q) {
-  while (q->n) { AVPacket *p = qPop(q); av_packet_free(&p); }
-  q->bytes = 0;
+  for (int i = 0; i < q->n; i++) {
+    AVPacket *p = q->v[(q->head + i) & (q->cap - 1)].p;
+    av_packet_free(&p);
+  }
+  if (q->bytes) atomic_fetch_sub(&gQueued, q->bytes);
+  q->head = 0; q->n = 0; q->bytes = 0;
 }
 
 struct DtsRemux {
@@ -215,6 +230,9 @@ struct DtsRemuxGen {
   AVAudioFifo *fifo;
   AVFrame *fr, *ef;
   AVPacket *pk, *op;
+  uint8_t **rsBuf; int rsCap, rsCh; /* persistent resample scratch buffer */
+  uint8_t **silBuf; int silCh;      /* persistent 4096-sample silence buffer */
+  unsigned audioPktCnt;             /* sampled thread CPU timer in audioPacket */
   int frame;                        /* encoder frame size (1536 AC3, 1024 AAC) */
   int64_t grid;                     /* 48 kHz position of the next fifo sample */
   int gridLazy;                     /* grid not known yet: set by the first audio placed */
@@ -709,6 +727,8 @@ void dts_remux_gen_free(DtsRemuxGen *g) {
   if (!g) return;
   closeMux(g, 0);
   qClear(&g->vq); qClear(&g->aq); free(g->vq.v); free(g->aq.v);
+  if (g->rsBuf) { av_freep(&g->rsBuf[0]); av_freep(&g->rsBuf); }
+  if (g->silBuf) { av_freep(&g->silBuf[0]); av_freep(&g->silBuf); }
   av_packet_free(&g->pk); av_packet_free(&g->op); av_frame_free(&g->fr); av_frame_free(&g->ef);
   avcodec_free_context(&g->dec); avcodec_free_context(&g->enc);
   swr_free(&g->swr); av_audio_fifo_free(g->fifo);
@@ -824,31 +844,47 @@ static int encodeReady(DtsRemuxGen *g, int final, char *err, size_t errn) {
   int ch = g->src->info.out_channels;
   while (av_audio_fifo_size(g->fifo) >= g->frame || (final && av_audio_fifo_size(g->fifo) > 0)) {
     int have = av_audio_fifo_size(g->fifo), take = have < g->frame ? have : g->frame, rr;
-    av_frame_unref(g->ef);
-    g->ef->format = AV_SAMPLE_FMT_FLTP; g->ef->sample_rate = 48000;
-    av_channel_layout_copy(&g->ef->ch_layout, &g->target);
-    g->ef->nb_samples = g->frame;
-    if ((rr = av_frame_get_buffer(g->ef, 0)) < 0) { fail(err, errn, "Audio buffer", rr); return -1; }
-    av_samples_set_silence(g->ef->extended_data, 0, g->frame, ch, AV_SAMPLE_FMT_FLTP);
+    if (!g->ef->data[0] || g->ef->nb_samples != g->frame || g->ef->format != AV_SAMPLE_FMT_FLTP ||
+        av_channel_layout_compare(&g->ef->ch_layout, &g->target)) {
+      av_frame_unref(g->ef);
+      g->ef->format = AV_SAMPLE_FMT_FLTP; g->ef->sample_rate = 48000;
+      av_channel_layout_copy(&g->ef->ch_layout, &g->target);
+      g->ef->nb_samples = g->frame;
+      if ((rr = av_frame_get_buffer(g->ef, 0)) < 0) { fail(err, errn, "Audio buffer", rr); return -1; }
+    } else if ((rr = av_frame_make_writable(g->ef)) < 0) {
+      fail(err, errn, "Audio buffer", rr); return -1;
+    }
     if (av_audio_fifo_read(g->fifo, (void **)g->ef->extended_data, take) != take) { fail(err, errn, "Audio queue", 0); return -1; }
+    if (take < g->frame)
+      av_samples_set_silence(g->ef->extended_data, take, g->frame - take, ch, AV_SAMPLE_FMT_FLTP);
     g->ef->pts = g->grid; g->grid += g->frame;
     if ((rr = avcodec_send_frame(g->enc, g->ef)) < 0) { fail(err, errn, "Audio encode", rr); return -1; }
-    av_frame_unref(g->ef);
     if (drainEncoder(g, err, errn) < 0) return -1;
   }
   return 0;
 }
 
+static int ensureResampleBuf(DtsRemuxGen *g, int ch, int cap) {
+  if (g->rsBuf && g->rsCh == ch && g->rsCap >= cap) return 0;
+  int newCap = cap < 4096 ? 4096 : cap;
+  if (g->rsBuf) { av_freep(&g->rsBuf[0]); av_freep(&g->rsBuf); g->rsCap = 0; g->rsCh = 0; }
+  int rr = av_samples_alloc_array_and_samples(&g->rsBuf, NULL, ch, newCap, AV_SAMPLE_FMT_FLTP, 0);
+  if (rr < 0) return rr;
+  g->rsCap = newCap; g->rsCh = ch;
+  return 0;
+}
+
 static int fifoSilence(DtsRemuxGen *g, int64_t n) {
   int ch = g->src->info.out_channels;
+  if (!g->silBuf || g->silCh != ch) {
+    if (g->silBuf) { av_freep(&g->silBuf[0]); av_freep(&g->silBuf); g->silCh = 0; }
+    if (av_samples_alloc_array_and_samples(&g->silBuf, NULL, ch, 4096, AV_SAMPLE_FMT_FLTP, 0) < 0) return -1;
+    av_samples_set_silence(g->silBuf, 0, 4096, ch, AV_SAMPLE_FMT_FLTP);
+    g->silCh = ch;
+  }
   while (n > 0) {
     int k = n > 4096 ? 4096 : (int)n;
-    uint8_t **z = NULL;
-    if (av_samples_alloc_array_and_samples(&z, NULL, ch, k, AV_SAMPLE_FMT_FLTP, 0) < 0) return -1;
-    av_samples_set_silence(z, 0, k, ch, AV_SAMPLE_FMT_FLTP);
-    int w = av_audio_fifo_write(g->fifo, (void **)z, k);
-    av_freep(&z[0]); av_freep(&z);
-    if (w != k) return -1;
+    if (av_audio_fifo_write(g->fifo, (void **)g->silBuf, k) != k) return -1;
     n -= k;
   }
   return 0;
@@ -935,13 +971,11 @@ static int frameIn(DtsRemuxGen *g, AVFrame *f, char *err, size_t errn) {
   g->cum += f->nb_samples;
   int64_t p48 = av_rescale_rnd(psrc, 48000, rate, AV_ROUND_NEAR_INF) - swr_get_delay(g->swr, 48000);
   int cap = (int)av_rescale_rnd(f->nb_samples, 48000, rate, AV_ROUND_UP) + 256;
-  uint8_t **buf = NULL;
-  if ((rr = av_samples_alloc_array_and_samples(&buf, NULL, r->info.out_channels, cap, AV_SAMPLE_FMT_FLTP, 0)) < 0) {
+  if ((rr = ensureResampleBuf(g, r->info.out_channels, cap)) < 0) {
     fail(err, errn, "Audio buffer", rr); return -1;
   }
-  int n = swr_convert(g->swr, buf, cap, (const uint8_t **)f->extended_data, f->nb_samples);
-  rr = n < 0 ? (fail(err, errn, "Audio resample", n), -1) : place(g, buf, n, p48, err, errn);
-  av_freep(&buf[0]); av_freep(&buf);
+  int n = swr_convert(g->swr, g->rsBuf, cap, (const uint8_t **)f->extended_data, f->nb_samples);
+  rr = n < 0 ? (fail(err, errn, "Audio resample", n), -1) : place(g, g->rsBuf, n, p48, err, errn);
   if (rr < 0) return -1;
   return encodeReady(g, 0, err, errn);
 }
@@ -962,7 +996,9 @@ static int receiveFrames(DtsRemuxGen *g, char *err, size_t errn) {
 }
 
 static int audioPacket(DtsRemuxGen *g, AVPacket *p, char *err, size_t errn) {
-  double c0 = now_s(CLOCK_THREAD_CPUTIME_ID);
+  unsigned cnt = g->audioPktCnt++;
+  int sample = (cnt & 31u) == 0;
+  double c0 = sample ? now_s(CLOCK_THREAD_CPUTIME_ID) : 0.0;
   int rr = avcodec_send_packet(g->dec, p);
   if (rr == AVERROR(EAGAIN)) {            /* output pending: take it, then retry */
     if (receiveFrames(g, err, errn) < 0) return -1;
@@ -970,7 +1006,7 @@ static int audioPacket(DtsRemuxGen *g, AVPacket *p, char *err, size_t errn) {
   }
   if (rr < 0) g->badAudio++;
   rr = receiveFrames(g, err, errn);
-  g->audioCpu += now_s(CLOCK_THREAD_CPUTIME_ID) - c0;
+  if (sample) g->audioCpu += (now_s(CLOCK_THREAD_CPUTIME_ID) - c0) * (cnt ? 32.0 : 1.0);
   return rr;
 }
 
@@ -981,13 +1017,11 @@ static int audioEof(DtsRemuxGen *g, char *err, size_t errn) {
   avcodec_send_packet(g->dec, NULL);
   if (receiveFrames(g, err, errn) < 0) rr = -1;
   if (!rr && g->swr) {
-    uint8_t **buf = NULL;
     int ch = g->src->info.out_channels;
     int64_t pos = g->grid + av_audio_fifo_size(g->fifo);
-    if (av_samples_alloc_array_and_samples(&buf, NULL, ch, 4096, AV_SAMPLE_FMT_FLTP, 0) >= 0) {
-      int n = swr_convert(g->swr, buf, 4096, NULL, 0);
-      if (n > 0) rr = place(g, buf, n, pos, err, errn);
-      av_freep(&buf[0]); av_freep(&buf);
+    if (ensureResampleBuf(g, ch, 4096) >= 0) {
+      int n = swr_convert(g->swr, g->rsBuf, 4096, NULL, 0);
+      if (n > 0) rr = place(g, g->rsBuf, n, pos, err, errn);
     }
   }
   if (!rr) rr = encodeReady(g, 1, err, errn);
@@ -1064,7 +1098,7 @@ static int writePkt(DtsRemuxGen *g, AVPacket *p, AVRational tb, AVStream *os, Dt
 static int emitVideo(DtsRemuxGen *g, int target, DtsRemuxStats *st, char *err, size_t errn) {
   double tb = av_q2d(g->src->vtb);
   while (g->vq.n > 0) {
-    QPkt *h = &g->vq.v[0];
+    QPkt *h = qAt(&g->vq, 0);
     if (h->seg < target) { AVPacket *p = qPop(&g->vq); av_packet_free(&p); continue; }
     if (h->seg > target) break;
     if (!g->demuxEof && g->vq.n <= LOOK) break;
@@ -1080,7 +1114,7 @@ static int emitVideo(DtsRemuxGen *g, int target, DtsRemuxStats *st, char *err, s
        * alone pops the same values as the same span of a continuous run. */
       int64_t mn = INT64_MAX;
       for (int i = 0; i <= LOOK && i < g->vq.n; i++) {
-        int64_t q = g->vq.v[i].p->pts;
+        int64_t q = qAt(&g->vq, i)->p->pts;
         if ((g->lastPop == UNSET || q > g->lastPop) && q < mn) mn = q;
       }
       for (int i = 0; i < g->npend; i++)
@@ -1123,7 +1157,7 @@ static int emitVideo(DtsRemuxGen *g, int target, DtsRemuxStats *st, char *err, s
 
 static int emitAudio(DtsRemuxGen *g, int target, DtsRemuxStats *st, char *err, size_t errn) {
   while (g->aq.n > 0) {
-    QPkt *h = &g->aq.v[0];
+    QPkt *h = qAt(&g->aq, 0);
     if (h->seg < target) { AVPacket *p = qPop(&g->aq); av_packet_free(&p); continue; }
     if (h->seg > target) break;
     int rr = writePkt(g, qPop(&g->aq), (AVRational){1, 48000}, g->oa, st, 0);
@@ -1240,8 +1274,8 @@ int dts_remux_gen_run(DtsRemuxGen *g, int seg, double startS, const char *fmt,
     if ((rr = emitVideo(g, target, st, err, errn)) < 0) break;
     if ((rr = emitAudio(g, target, st, err, errn)) < 0) break;
     rollingLog(g, 0);
-    int vDone = (g->vq.n > 0 && g->vq.v[0].seg > target) || (g->demuxEof && g->vq.n == 0);
-    int aDone = (g->aq.n > 0 && g->aq.v[0].seg > target) || (g->encEof && g->aq.n == 0);
+    int vDone = (g->vq.n > 0 && qAt(&g->vq, 0)->seg > target) || (g->demuxEof && g->vq.n == 0);
+    int aDone = (g->aq.n > 0 && qAt(&g->aq, 0)->seg > target) || (g->encEof && g->aq.n == 0);
     /* No audio past the boundary although the video is 4 s beyond it: the
      * track ended or has a hole. The segment goes out without it. */
     if (vDone && !aDone && !g->prog && seg + 1 < r->nseg && g->lastDemuxV > r->segS[seg + 1] + 4.0) aDone = 1;

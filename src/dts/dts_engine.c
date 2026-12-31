@@ -141,6 +141,9 @@ struct DtsEngine {
   uint8_t *dv7_buffer;
   unsigned dv7_capacity;
   AVFrame *decoded, *encoded;
+  uint8_t **resample_buf;
+  int resample_cap, resample_ch;
+  enum AVSampleFormat resample_fmt;
   AVChannelLayout input_layout;
   enum AVSampleFormat input_format;
   int input_rate, demux_eof, decoder_eof, resampler_eof, encoder_sent_eof;
@@ -694,6 +697,8 @@ static void close_media(DtsEngine *e) {
   pthread_mutex_unlock(&e->range_lock);
   av_packet_free(&e->in); av_packet_free(&e->out);
   av_frame_free(&e->decoded); av_frame_free(&e->encoded);
+  if (e->resample_buf) { av_freep(&e->resample_buf[0]); av_freep(&e->resample_buf); }
+  e->resample_cap = 0; e->resample_ch = 0;
   avcodec_free_context(&e->dec); avcodec_free_context(&e->enc);
   av_bsf_free(&e->bsf); swr_free(&e->swr); av_audio_fifo_free(e->fifo); e->fifo=NULL;
   av_freep(&e->dv7_buffer); e->dv7_capacity=0; e->dv7=0;
@@ -937,9 +942,12 @@ int dts_engine_open(DtsEngine *e,const char *url,const char *headers,int audio,i
   avcodec_parameters_to_context(e->dec,ap);
   e->dec->pkt_timebase=e->fmt->streams[e->info.audio_stream]->time_base;
   /* Corrupt HD extensions must reach the worker error path; an explicit
-   * core-only reopen decides whether to discard the failed extension. */
+   * core-only reopen decides whether to discard the failed extension.
+   * For lossy AAC/AC-3 output, core_only=1 avoids expensive XLL decoding
+   * (same rule as dts_remux.c); still fail explicitly if core was requested
+   * and the option is unavailable. */
   e->dec->err_recognition=AV_EF_EXPLODE;
-  if(core && av_opt_set_int(e->dec->priv_data,"core_only",1,0)<0) return fail(e,"DTS core-only unavailable",0);
+  if(av_opt_set_int(e->dec->priv_data,"core_only",1,0)<0 && core) return fail(e,"DTS core-only unavailable",0);
   if((r=avcodec_open2(e->dec,decoder,NULL))<0) return fail(e,"DTS decoder open",r);
   /* AC3 5.1 only when asked and the build has the encoder; else stereo AAC. */
   const AVCodec *encoder=g_surround_ac3?avcodec_find_encoder(AV_CODEC_ID_AC3):NULL;
@@ -1086,32 +1094,43 @@ static int resample(DtsEngine *e,AVFrame *f) {
     }
   }
   int capacity=(int)av_rescale_rnd(swr_get_delay(e->swr,e->input_rate)+(f?f->nb_samples:0),48000,e->input_rate,AV_ROUND_UP)+32;
-  uint8_t **data=NULL;
-  r=av_samples_alloc_array_and_samples(&data,NULL,e->enc->ch_layout.nb_channels,capacity,e->enc->sample_fmt,0);
-  if(r<0) return fail(e,"Resample buffer",r);
-  int count=swr_convert(e->swr,data,capacity,f?(const uint8_t **)f->extended_data:NULL,f?f->nb_samples:0);
+  int out_ch=e->enc->ch_layout.nb_channels;
+  if(!e->resample_buf || e->resample_cap<capacity || e->resample_ch!=out_ch || e->resample_fmt!=e->enc->sample_fmt) {
+    int new_cap=capacity<4096?4096:capacity;
+    if(e->resample_buf) { av_freep(&e->resample_buf[0]); av_freep(&e->resample_buf); e->resample_cap=0; }
+    r=av_samples_alloc_array_and_samples(&e->resample_buf,NULL,out_ch,new_cap,e->enc->sample_fmt,0);
+    if(r<0) return fail(e,"Resample buffer",r);
+    e->resample_cap=new_cap; e->resample_ch=out_ch; e->resample_fmt=e->enc->sample_fmt;
+  }
+  int count=swr_convert(e->swr,e->resample_buf,capacity,f?(const uint8_t **)f->extended_data:NULL,f?f->nb_samples:0);
   if(count>=0 && f && !e->timeline) {
     int64_t pts=f->best_effort_timestamp;
-    if(pts==AV_NOPTS_VALUE) { av_freep(&data[0]); av_freep(&data); return fail(e,"DTS sample timestamp absent",0); }
+    if(pts==AV_NOPTS_VALUE) return fail(e,"DTS sample timestamp absent",0);
     e->sample_pts=av_rescale_q(pts,e->dec->pkt_timebase,e->enc->time_base); e->timeline=1;
     e->pad_anchor=e->sample_pts; e->pad_count=e->pad_samples=0;
   }
-  if(count>0 && av_audio_fifo_write(e->fifo,(void **)data,count)!=count) count=AVERROR(ENOMEM);
-  av_freep(&data[0]); av_freep(&data);
+  if(count>0 && av_audio_fifo_write(e->fifo,(void **)e->resample_buf,count)!=count) count=AVERROR(ENOMEM);
   return count<0?fail(e,"Audio resample",count):count;
 }
 static int encode_fifo(DtsEngine *e,int final) {
-  int size=av_audio_fifo_size(e->fifo), count=e->enc->frame_size;
+  int size=av_audio_fifo_size(e->fifo), count=e->enc->frame_size, r;
   if(size<count && (!final || size==0)) return 0;
-  av_frame_unref(e->encoded);
-  e->encoded->format=e->enc->sample_fmt; e->encoded->sample_rate=48000;
-  av_channel_layout_copy(&e->encoded->ch_layout,&e->enc->ch_layout);
-  e->encoded->nb_samples=count; e->encoded->pts=e->sample_pts;
-  int r=av_frame_get_buffer(e->encoded,0);
+  if(!e->encoded->data[0] || e->encoded->nb_samples!=count || e->encoded->format!=e->enc->sample_fmt ||
+     av_channel_layout_compare(&e->encoded->ch_layout,&e->enc->ch_layout)) {
+    av_frame_unref(e->encoded);
+    e->encoded->format=e->enc->sample_fmt; e->encoded->sample_rate=48000;
+    av_channel_layout_copy(&e->encoded->ch_layout,&e->enc->ch_layout);
+    e->encoded->nb_samples=count;
+    r=av_frame_get_buffer(e->encoded,0);
+  } else {
+    r=av_frame_make_writable(e->encoded);
+  }
   if(r<0) return fail(e,"Encoder sample buffer",r);
+  e->encoded->pts=e->sample_pts;
   int actual=size<count?size:count;
-  av_samples_set_silence(e->encoded->extended_data,0,count,e->enc->ch_layout.nb_channels,e->enc->sample_fmt);
   if(av_audio_fifo_read(e->fifo,(void **)e->encoded->extended_data,actual)!=actual) return fail(e,"Audio queue read",0);
+  if(actual<count)
+    av_samples_set_silence(e->encoded->extended_data,actual,count-actual,e->enc->ch_layout.nb_channels,e->enc->sample_fmt);
   e->sample_pts+=count;
   r=avcodec_send_frame(e->enc,e->encoded);
   return r<0?fail(e,"Audio encode",r):1;
@@ -1302,7 +1321,7 @@ int dts_engine_seek(DtsEngine *e,double seconds) {
   avcodec_flush_buffers(e->dec); if(e->bsf) av_bsf_flush(e->bsf);
   if(reset_encoder(e)<0) return -1;
   swr_free(&e->swr); av_channel_layout_uninit(&e->input_layout);
-  av_audio_fifo_reset(e->fifo); av_packet_unref(e->in); av_packet_unref(e->out);
+  av_audio_fifo_reset(e->fifo); av_packet_unref(e->in); av_packet_unref(e->out); av_frame_unref(e->encoded);
   e->demux_eof=e->decoder_eof=e->resampler_eof=e->encoder_sent_eof=e->timeline=0;
   e->target_ns=(int64_t)(seconds*1000000000.0);
   return 0;

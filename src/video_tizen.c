@@ -497,8 +497,10 @@ EM_JS(double, nv_av, (const char *cmd, const char *txt,
       }
       dur = S.durMs / 1000.0;
       // Reserva (evento sumido: pausa, buffering, firmware que nao manda) no
-      // maximo a cada 250 ms; logo depois de um seek, todo quadro.
-      if (agora - S.tSeek < 1500 ||
+      // maximo a cada 250 ms; logo depois de um seek, no maximo a cada 125 ms
+      // e encerra assim que oncurrentplaytime novo chegar (S.tEvento > S.tSeek).
+      var posSeek = S.tSeek > 0 && (agora - S.tSeek < 1500) && (S.tEvento <= S.tSeek);
+      if ((posSeek && (S.tPos < S.tSeek || agora - S.tPos >= 125)) ||
           (agora - S.tEvento > 1000 && agora - S.tPos >= 250)) {
         try { var t = +p6.getCurrentTime(); if (t >= 0) { S.posMs = t; S.tPos = agora; } } catch (e) {}
       }
