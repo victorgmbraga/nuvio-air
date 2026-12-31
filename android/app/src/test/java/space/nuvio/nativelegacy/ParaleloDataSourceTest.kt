@@ -160,8 +160,16 @@ class ParaleloDataSourceTest {
         } finally { fonte.close() }
         assertEquals(3, aberturas.get())
         assertEquals(listOf(250L, 750L), esperas)
-        assertTrue(conexoes.all { it.desconectou.get() })
+        assertTrue(conexoes.take(2).all { it.desconectou.get() })
+        assertFalse(conexoes.last().desconectou.get())
         assertEquals(0, ParaleloDataSource.Estat.conexoes.get())
+    }
+
+    private fun esperarConexoesZerar(limiteMs: Long = 5000L) {
+        val ate = System.currentTimeMillis() + limiteMs
+        while (ParaleloDataSource.Estat.conexoes.get() > 0 && System.currentTimeMillis() < ate) {
+            Thread.sleep(5)
+        }
     }
 
     @Test fun janelaPequenaUsaConexaoUnicaSemPool() {
@@ -256,9 +264,10 @@ class ParaleloDataSourceTest {
             assertEquals(16, fonte.read(buf, 0, 16))
         } finally {
             fonte.close()
-            // Os fios do pool contam +1/-1 em Estat.conexoes: sem espera-los,
-            // o saldo vaza para o assert do teste seguinte.
-            pool?.let { assertTrue(it.awaitTermination(10, TimeUnit.SECONDS)) }
+            // Os fios do pool compartilhado contam +1/-1 em Estat.conexoes:
+            // o pool permanece vivo apos close(), entao esperamos zerar o saldo.
+            pool?.let { assertFalse(it.isShutdown) }
+            esperarConexoesZerar()
             assertEquals(0, ParaleloDataSource.Estat.conexoes.get())
         }
     }
@@ -317,7 +326,8 @@ class ParaleloDataSourceTest {
             for (i in 1 until pedacos.size) assertEquals(pedacos[i - 1].second + 1, pedacos[i].first)
         } finally {
             fonte.close()
-            pool?.let { assertTrue(it.awaitTermination(10, TimeUnit.SECONDS)) }
+            pool?.let { assertFalse(it.isShutdown) }
+            esperarConexoesZerar()
             assertEquals(0, ParaleloDataSource.Estat.conexoes.get())
         }
     }
@@ -349,7 +359,8 @@ class ParaleloDataSourceTest {
             assertEquals(janela, lidos)
         } finally {
             fonte.close()
-            pool?.let { assertTrue(it.awaitTermination(10, TimeUnit.SECONDS)) }
+            pool?.let { assertFalse(it.isShutdown) }
+            esperarConexoesZerar()
         }
         return conexoes.map { it.getRequestProperty("Range")!! } to (pool != null)
     }
