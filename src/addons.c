@@ -1380,7 +1380,9 @@ static int distribuirLegendas(const LegLote *lotes, int nLotes, int nGrupos,
 typedef struct {
   LegLote *lotes;          // um por addon
   int nLotes, nGrupos;
-  int proximo;            // fila dos trabalhadores: proximo addon a consultar
+  int fila[ADD_MAX];       // indices elegiveis (ativo && sondado && legenda)
+  int nFila;
+  int proximo;            // fila dos trabalhadores: proximo indice em fila[]
   int consultados;        // para o log do "concluida"
   int manter;              // extras: mescla so no fim, preservando indices
   char extras[1200];       // segmento legextras_segmento; "" = sem extras
@@ -1567,16 +1569,13 @@ static void *legFioPuxa(void *u) {
   LegBusca *B = ((LegFio *)u)->B;
   LegFio F;
   for (;;) {
-    int i;
+    int k, i;
     pthread_mutex_lock(&B->m);
-    i = B->proximo < B->nLotes ? B->proximo++ : -1;
+    k = B->proximo < B->nFila ? B->proximo++ : -1;
+    if (k >= 0) B->consultados++;
     pthread_mutex_unlock(&B->m);
-    if (i < 0) return NULL;
-    // Only a known manifest can authorize a subtitles request.
-    if (!B->origens || !B->origens[i].ativo || !B->origens[i].sondado || !B->origens[i].legenda) continue;
-    pthread_mutex_lock(&B->m);
-    B->consultados++;
-    pthread_mutex_unlock(&B->m);
+    if (k < 0) return NULL;
+    i = B->fila[k];
     F.B = B; F.i = i;
     buscarUmAddon(&F);
   }
@@ -1675,9 +1674,9 @@ static void prepararExtras(LegBusca *B) {
   fflush(stdout);
 }
 
-// Todos os addons aceitos precisam iniciar antes do prazo da selecao
-// automatica: 32 pedidos lentos nao podem esconder o 33o por 30 s.
-#define LEG_FIOS ADD_MAX
+// Pool limitado de trabalhadores com stack compacta, filtrando antes de criar
+// pthreads apenas addons ativos, sondados e com suporte a legendas.
+#define LEG_FIOS 6
 static void *buscarLegendas(void *u) {
   (void)u;
   for (;;) {
@@ -1685,7 +1684,7 @@ static void *buscarLegendas(void *u) {
     LegFio fio[LEG_FIOS]; // uma busca de legendas por vez
     pthread_t th[LEG_FIOS];
     unsigned t0 = relogioMs();
-    int i, nFios = 0;
+    int i, nFios = 0, nWorkers;
 
     memset(&B, 0, sizeof B);
     pthread_mutex_init(&B.m, NULL);
@@ -1706,15 +1705,23 @@ static void *buscarLegendas(void *u) {
     B.origens = capturarPedidos(B.sessao, &B.nLotes, NULL);
     B.lotes = calloc((size_t)(B.nLotes > 0 ? B.nLotes : 1), sizeof *B.lotes);
     if (!B.lotes) printf("[legendas] candidatos: memoria indisponivel\n");
+    for (i = 0; B.origens && B.lotes && i < B.nLotes && B.nFila < ADD_MAX; i++)
+      if (B.origens[i].ativo && B.origens[i].sondado && B.origens[i].legenda)
+        B.fila[B.nFila++] = i;
 
-    // A lista ja elimina duplicatas. Cobrir todos os addons permite que o
-    // ultimo responda mesmo quando os anteriores ocupam todo o teto de rede.
-    for (i = 0; B.lotes && i < B.nLotes && i < LEG_FIOS; i++) {
-      fio[i].B = &B;
-      if (pthread_create(&th[i], NULL, legFioPuxa, &fio[i]) == 0) nFios++;
-      else { legFioPuxa(&fio[i]); break; }   // sem fio novo: drena a fila aqui mesmo
+    nWorkers = B.nFila < LEG_FIOS ? B.nFila : LEG_FIOS;
+    if (nWorkers > 0) {
+      pthread_attr_t attr;
+      int temAttr = pthread_attr_init(&attr) == 0;
+      if (temAttr) pthread_attr_setstacksize(&attr, 512u * 1024u);
+      for (i = 0; i < nWorkers; i++) {
+        fio[i].B = &B;
+        if (pthread_create(&th[i], temAttr ? &attr : NULL, legFioPuxa, &fio[i]) == 0) nFios++;
+        else { legFioPuxa(&fio[i]); break; }   // sem fio novo: drena a fila aqui mesmo
+      }
+      if (temAttr) pthread_attr_destroy(&attr);
+      for (i = 0; i < nFios; i++) pthread_join(th[i], NULL);
     }
-    for (i = 0; i < nFios; i++) pthread_join(th[i], NULL);
 
     // Refazer com extras: soma a lista nova de uma vez, agora que todos
     // responderam (publicarLegendas descarta se a geracao ja mudou).
@@ -2499,6 +2506,7 @@ typedef struct {
   int nBaldes, proxBalde;
   int (*cancelado)(void *);   // NULL = nunca cancela
   void *ctx;
+  volatile int *cancelFlag;   // propagado a RedeControle.cancelado para abortar I/O em voo
   int timeout;                // seconds per addon round, shared by type fallbacks
   int progresso;              // 1 = a busca real que publica aos poucos (#221)
   int rodada;                 // 0/1 = primeira, 2 = segunda chance
@@ -2685,8 +2693,9 @@ static int prazoDoAddon(const Consulta *c, int i) {
 // array "streams" — resposta valida de quem nao serve esse endpoint, e nao
 // uma falha; 0 = veio o array (vazio conta). 4xx/sem corpo: *semRecurso = -1.
 static char *baixarStream(const char *nome, const char *url, int segundos,
-                          int *semRecurso) {
+                          int *semRecurso, volatile int *cancelFlag) {
   int status = 0;
+  char *corpo;
   (void)nome;
   if (semRecurso) *semRecurso = -1;
   char host[256];
@@ -2696,7 +2705,15 @@ static char *baixarStream(const char *nome, const char *url, int segundos,
   const char *at = memchr(h, '@', len);
   if (at) { len -= (size_t)(at + 1 - h); h = at + 1; }
   snprintf(host, sizeof host, "%.*s", (int)len, h);
-  char *corpo = rede_baixar_st(url, segundos, NULL, &status);
+  if (cancelFlag) {
+    RedeControle ctrl = { 0, cancelFlag };
+    RedeMedida med = {0};
+    corpo = rede_baixar_medido_controle(url, segundos, NULL, &ctrl, &med);
+    status = med.status;
+    if (med.cancelado) { free(corpo); return NULL; }
+  } else {
+    corpo = rede_baixar_st(url, segundos, NULL, &status);
+  }
   printf("[addons] stream host=%s HTTP %d\n", host, status);
   if (status >= 400) {
     free(corpo); return NULL;
@@ -2752,7 +2769,7 @@ static void *fioIdsExtras(void *u) {
     if (!nv_addon_id(idX, sizeof idX, x->extra[x->xi]) || !idX[0]) continue;
     cx = nv_addon_pedido_coube(x->a->nome, nv_addon_url(url, sizeof url, x->a->base, "/stream/%s/%s.json",
                                  x->c->tipo, idX), sizeof url)
-         ? baixarStream(x->a->nome, url, restanteS, NULL) : NULL;
+         ? baixarStream(x->a->nome, url, restanteS, NULL, x->c->cancelFlag) : NULL;
     if (!cx) continue;
     if (x->c->congelada && !arrayDeFontesCompleto(cx)) { free(cx); continue; }
     x->respondeu = 1;
@@ -2859,7 +2876,7 @@ static void *fioFontes(void *u) {
     int semRecurso = -1, semRecursoAlt = -1;
     corpo = nv_addon_pedido_coube(origem->nome, nv_addon_url(url, sizeof url, origem->base, "/stream/%s/%s.json",
                                     t1, idUrl), sizeof url) && idUrl[0]
-            ? baixarStream(origem->nome, url, prazoS, &semRecurso) : NULL;
+            ? baixarStream(origem->nome, url, prazoS, &semRecurso, c->cancelFlag) : NULL;
     if (consultaCancelada(c)) {
       if (exVivo) pthread_join(exFio, NULL);
       if (exUsar) free(ex.l);
@@ -2905,7 +2922,7 @@ static void *fioFontes(void *u) {
       char *alt;
       alt = nv_addon_pedido_coube(origem->nome, nv_addon_url(url, sizeof url, origem->base, "/stream/%s/%s.json",
                                     t2, idUrl), sizeof url) && idUrl[0]
-            ? baixarStream(origem->nome, url, restanteS, &semRecursoAlt) : NULL;
+            ? baixarStream(origem->nome, url, restanteS, &semRecursoAlt, c->cancelFlag) : NULL;
       if (consultaCancelada(c)) {
         if (exVivo) pthread_join(exFio, NULL);
         if (exUsar) free(ex.l);
@@ -3025,7 +3042,7 @@ static void segundaChance(Consulta *c, int fios) {
   if (m > 0) {
     c2.origens = c->origens; c2.nOrigens = c->nOrigens; c2.sessao = c->sessao; c2.versao = c->versao;
     c2.id = c->id; c2.tipo = c->tipo; c2.arm = c->arm;
-    c2.nBaldes = m; c2.cancelado = c->cancelado; c2.ctx = c->ctx;
+    c2.nBaldes = m; c2.cancelado = c->cancelado; c2.ctx = c->ctx; c2.cancelFlag = c->cancelFlag;
     c2.timeout = c->timeout > 20 ? c->timeout : 20;
     c2.progresso = c->progresso; c2.rodada = 2; c2.inicio = c->inicio;
     pthread_mutex_init(&c2.trava, NULL);
@@ -3202,8 +3219,8 @@ static void *fioExtra(void *u) {
   return NULL;
 }
 
-static int consultar(const char *id, const char *tipo, const char *base, int fios,
-                     int (*cancelado)(void *), void *ctx, Stream **saida,
+static int consultarComCancel(const char *id, const char *tipo, const char *base, int fios,
+                     int (*cancelado)(void *), void *ctx, volatile int *cancelFlag, Stream **saida,
                      Resumo *rs, int progresso, uint64_t sessao) {
   Consulta c;
   Stream *achados = NULL;
@@ -3214,7 +3231,7 @@ static int consultar(const char *id, const char *tipo, const char *base, int fio
   *saida = NULL;
   if (!id || !*id || !tipo || !*tipo) return 0;
   if (!nv_perfil_sessao_atual(sessao)) return -1;
-  memset(&c, 0, sizeof c); c.sessao = sessao;
+  memset(&c, 0, sizeof c); c.sessao = sessao; c.cancelFlag = cancelFlag;
   c.origens = capturarPedidos(sessao, &c.nOrigens, &c.versao);
   // So na busca ampla: canal com origem conhecida pergunta a um addon so.
   memset(&extra, 0, sizeof extra);
@@ -3394,6 +3411,12 @@ static int consultar(const char *id, const char *tipo, const char *base, int fio
   if (!progresso) stream_preparar_dica_p2p(achados, n);
   *saida = achados;
   return n;
+}
+
+static int consultar(const char *id, const char *tipo, const char *base, int fios,
+                     int (*cancelado)(void *), void *ctx, Stream **saida,
+                     Resumo *rs, int progresso, uint64_t sessao) {
+  return consultarComCancel(id, tipo, base, fios, cancelado, ctx, NULL, saida, rs, progresso, sessao);
 }
 
 int addons_consultar(const char *id, const char *tipo, const char *base, int fios,
@@ -3787,10 +3810,27 @@ typedef struct {
   FontecacheEscopo escopo;
   Resumo resumo;
   int progresso;
+  unsigned geracao;
+  volatile int cancelFlag;
 } PedidoBusca;
+static _Atomic unsigned buscaGeracao;
+static pthread_mutex_t buscaCancelTrava = PTHREAD_MUTEX_INITIALIZER;
+static PedidoBusca *buscaAtual;
+static void cancelarBuscaAtual(void) {
+  atomic_fetch_add(&buscaGeracao, 1);
+  pthread_mutex_lock(&buscaCancelTrava);
+  if (buscaAtual) __atomic_store_n(&buscaAtual->cancelFlag, 1, __ATOMIC_RELEASE);
+  pthread_mutex_unlock(&buscaCancelTrava);
+}
 static int cancelarBusca(void *u) {
   PedidoBusca *p = u;
-  return !nv_perfil_sessao_atual(p->escopo.sessao) || p->escopo.addons != addons_versao();
+  if (p->geracao != atomic_load(&buscaGeracao) ||
+      !nv_perfil_sessao_atual(p->escopo.sessao) ||
+      p->escopo.addons != addons_versao()) {
+    __atomic_store_n(&p->cancelFlag, 1, __ATOMIC_RELEASE);
+    return 1;
+  }
+  return 0;
 }
 static void *buscar(void *u) {
   Stream *achados = NULL;
@@ -3798,8 +3838,8 @@ static void *buscar(void *u) {
   PedidoBusca *pedido = u;
   Resumo rs = pedido->resumo;
   marco("addons: consulta inicio");
-  n = consultar(pedido->id, pedido->tipo, pedido->base, ADD_FIOS, cancelarBusca, pedido, &achados, &rs,
-                pedido->progresso, pedido->escopo.sessao);
+  n = consultarComCancel(pedido->id, pedido->tipo, pedido->base, ADD_FIOS, cancelarBusca, pedido,
+                         &pedido->cancelFlag, &achados, &rs, pedido->progresso, pedido->escopo.sessao);
   if (n < 0) n = 0;
   // Only the original profile opening can publish or refill a cache.
   if (nv_perfil_sessao_travar(pedido->escopo.sessao)) {
@@ -3813,6 +3853,9 @@ static void *buscar(void *u) {
     } else atomic_store(&estado, ADD_PARADO);
     nv_perfil_sessao_destravar();
   } else atomic_store(&estado, ADD_PARADO);
+  pthread_mutex_lock(&buscaCancelTrava);
+  if (buscaAtual == pedido) buscaAtual = NULL;
+  pthread_mutex_unlock(&buscaCancelTrava);
   free(achados); free(pedido);
   atomic_store_explicit(&fioTerminou, 1, memory_order_release);
   return NULL;
@@ -3834,13 +3877,23 @@ static void dispararBusca(void) {
   alvoBase[0] = 0;   // consumida: origem e do pedido, nao de sessao
   PedidoBusca *pedido = calloc(1, sizeof *pedido);
   if (pedido) {
+    unsigned ger = atomic_fetch_add(&buscaGeracao, 1) + 1;
     snprintf(pedido->id, sizeof pedido->id, "%s", alvoId);
     snprintf(pedido->tipo, sizeof pedido->tipo, "%s", alvoTipo);
     snprintf(pedido->base, sizeof pedido->base, "%s", fioBase);
     pedido->escopo = fioEscopo; pedido->progresso = progLigado;
+    pedido->geracao = ger; pedido->cancelFlag = 0;
     resumoDaLista(&pedido->resumo);
+    pthread_mutex_lock(&buscaCancelTrava);
+    buscaAtual = pedido;
+    pthread_mutex_unlock(&buscaCancelTrava);
   }
   if (!pedido || pthread_create(&fio, NULL, buscar, pedido) != 0) {
+    if (pedido) {
+      pthread_mutex_lock(&buscaCancelTrava);
+      if (buscaAtual == pedido) buscaAtual = NULL;
+      pthread_mutex_unlock(&buscaCancelTrava);
+    }
     free(pedido); fioVivo = 0; progLigado = 0; estado = ADD_PARADO;
   }
 }
@@ -3865,6 +3918,7 @@ static void buscarPedido(const char *imdb, const char *tipo, int forcar) {
       snprintf(pendTipo, sizeof pendTipo, "%s", tipo ? tipo : "movie");
       pendRenovar = forcar;
       pendBase[0] = 0;
+      cancelarBuscaAtual();
       stream_invalidar("pending personal-server target");
       return;
     }
@@ -3905,6 +3959,8 @@ static void buscarPedido(const char *imdb, const char *tipo, int forcar) {
       snprintf(pendTipo, sizeof pendTipo, "%s", tipo ? tipo : "movie");
       pendRenovar = forcar;
       snprintf(pendBase, sizeof pendBase, "%s", alvoBase);
+      // Interrompe imediatamente downloads da busca obsoleta e evita segundaChance.
+      cancelarBuscaAtual();
       // The running search is now obsolete; its partial list must not feed
       // Play while the new target waits for this worker to finish (#413).
       stream_invalidar("pending source target");
@@ -3976,6 +4032,7 @@ void addons_encerrar(void) {
   int juntarLeg;
   fontecache_encerrar();
   adotado = 0;
+  cancelarBuscaAtual();
   if (fioVivo) pthread_join(fio, NULL);
   fioVivo = 0;
   progLigado = 0; progPublicou = 0;
@@ -4089,6 +4146,7 @@ void addons_abrir_sessao(void) {
   statsEscopo = hashTexto(hashTexto(UINT64_C(14695981039346656037), sessao_usuario()), perfil);
   pthread_mutex_unlock(&addonTrava);
   addons_esquecer();
+  cancelarBuscaAtual();
   fontecache_abrir_sessao();
   fontesmortas_definir_escopo(sessao_usuario(), perfis_ativo());
   pendId[0] = pendTipo[0] = pendBase[0] = alvoId[0] = alvoTipo[0] = alvoBase[0] = 0;

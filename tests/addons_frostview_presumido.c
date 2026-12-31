@@ -1,6 +1,7 @@
 // FrostView TV (TCL 23/10): manifesto lido mas "resources" ilegivel na raiz
 // (aqui: numero antes do array de verdade, dentro de uma string em description).
 // Filme/serie nao consultam; canal ao vivo continua; 200 sem "streams" nao e erro.
+#define rede_baixar_medido_controle fixture_download_med
 #define rede_baixar_st fixture_download_st
 #define rede_baixar fixture_download
 #define main addonslista_fixture_main
@@ -8,8 +9,11 @@
 #undef main
 #undef rede_baixar
 #undef rede_baixar_st
+#undef rede_baixar_medido_controle
 char *rede_baixar(const char *url, int seconds);
 char *rede_baixar_st(const char *url, int seconds, const char *const *headers, int *status);
+char *rede_baixar_medido_controle(const char *url, int seconds, const char *const *headers,
+                                  const RedeControle *controle, RedeMedida *medida);
 #include "../src/addons.c"
 #include <assert.h>
 #include <string.h>
@@ -41,6 +45,18 @@ char *rede_baixar_st(const char *url, int seconds, const char *const *headers, i
   (void)headers;
   char *body = rede_baixar(url, seconds);
   if (status) *status = body ? 200 : 0;
+  return body;
+}
+char *rede_baixar_medido_controle(const char *url, int seconds, const char *const *headers,
+                                  const RedeControle *controle, RedeMedida *medida) {
+  int st = 0;
+  if (medida) memset(medida, 0, sizeof *medida);
+  if (controle && controle->cancelado && *controle->cancelado) {
+    if (medida) medida->cancelado = 1;
+    return NULL;
+  }
+  char *body = rede_baixar_st(url, seconds, headers, &st);
+  if (medida) { medida->status = st; medida->bytes = body ? (long)strlen(body) : 0; }
   return body;
 }
 

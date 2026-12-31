@@ -15,6 +15,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "addons.h"
+#include "rede.h"
 #include "plugins.h"
 #include "fontecache.h"
 #include "stub_perfisessao.h"
@@ -73,6 +74,22 @@ char *rede_baixar_st(const char *url, int seconds, const char *const *headers, i
   (void)headers;
   char *body = rede_baixar(url, seconds);
   if (status) *status = body ? 200 : 0;
+  return body;
+}
+char *rede_baixar_medido_controle(const char *url, int seconds, const char *const *headers,
+                                  const RedeControle *controle, RedeMedida *medida) {
+  int st = 0;
+  if (medida) memset(medida, 0, sizeof *medida);
+  if (controle && controle->cancelado && *controle->cancelado) {
+    if (medida) medida->cancelado = 1;
+    return NULL;
+  }
+  char *body = rede_baixar_st(url, seconds, headers, &st);
+  if (medida) {
+    medida->status = st;
+    medida->bytes = body ? (long)strlen(body) : 0;
+    if (controle && controle->cancelado && *controle->cancelado) medida->cancelado = 1;
+  }
   return body;
 }
 const char *rede_ultimo_erro(void) { return ""; }

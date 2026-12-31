@@ -1,4 +1,5 @@
 // A cold-start search must deliver streams without a second search.
+#define rede_baixar_medido_controle fixture_download_med
 #define rede_baixar_st fixture_download_st
 #define rede_baixar fixture_download
 #define main addonslista_fixture_main
@@ -6,8 +7,11 @@
 #undef main
 #undef rede_baixar
 #undef rede_baixar_st
+#undef rede_baixar_medido_controle
 char *rede_baixar(const char *url, int seconds);
 char *rede_baixar_st(const char *url, int seconds, const char *const *headers, int *status);
+char *rede_baixar_medido_controle(const char *url, int seconds, const char *const *headers,
+                                  const RedeControle *controle, RedeMedida *medida);
 #include "../src/addons.c"
 #include <assert.h>
 
@@ -27,6 +31,18 @@ char *rede_baixar_st(const char *url, int seconds, const char *const *headers, i
   (void)headers;
   *status = 200;
   return rede_baixar(url, seconds);
+}
+char *rede_baixar_medido_controle(const char *url, int seconds, const char *const *headers,
+                                  const RedeControle *controle, RedeMedida *medida) {
+  int st = 0;
+  if (medida) memset(medida, 0, sizeof *medida);
+  if (controle && controle->cancelado && *controle->cancelado) {
+    if (medida) medida->cancelado = 1;
+    return NULL;
+  }
+  char *body = rede_baixar_st(url, seconds, headers, &st);
+  if (medida) { medida->status = st; medida->bytes = body ? (long)strlen(body) : 0; }
+  return body;
 }
 static void searchPending(void) {
   Stream *out = NULL;
