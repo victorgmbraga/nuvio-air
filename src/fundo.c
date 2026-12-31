@@ -120,6 +120,11 @@ static int pontoDeLuz(const float *ac, float *u, float *v, int ref[3], int base[
 // o app nao conseguia apagar derrubou a C9 para 9 fps. A marca e posta ANTES de
 // gravar, entao uma gravacao que falha tambem nao repete; sem /tmp gravavel
 // (Android) nada e lido. NUVIO_DUMP_FUNDO_DIR troca o /tmp (testes no Mac).
+static int dumpHabilitado(void) {
+  const char *d = getenv("NUVIO_DUMP_FUNDO_DIR");
+  const char *dbg = getenv("NUVIO_DEBUG_FUNDO");
+  return (d && d[0]) || (dbg && strcmp(dbg, "1") == 0);
+}
 static const char *dumpDir(void) {
   const char *d = getenv("NUVIO_DUMP_FUNDO_DIR");
   return d && d[0] ? d : "/tmp";
@@ -127,6 +132,7 @@ static const char *dumpDir(void) {
 static int despejado[2];
 static int despejoDevido(int k, float a) {
   if (despejado[k] || a * gfx_opacidade_grupo < 0.999f) return 0;
+  if (!dumpHabilitado()) return 0;
   if (access(dumpDir(), W_OK) != 0) { despejado[k] = 1; return 0; }
   return 1;
 }
@@ -204,9 +210,12 @@ static void pintarBorrada(void *ctx) {
   int opAnt = gfx_arte_opaca_atual, i, n = 0;
   GfxRect cv = coverTela(b->asp);
   gfx_tex_aspect_atual = 0.0f; gfx_arte_opaca_atual = 0;
-  for (i = 0; i < 25; i++) {
+  // Grade 3x3 (9 passadas) com passo de 16 px: desfaz as quinas do bilinear
+  // sobre a copia de 96x54 com 64% menos draw calls que a grade 5x5 original,
+  // sem alocar FBO auxiliar e preservando a quantizacao/dither do degrade.
+  for (i = 0; i < 9; i++) {
     GfxRect r = cv;
-    r.x += (float)(i % 5 - 2) * 16.0f; r.y += (float)(i / 5 - 2) * 16.0f;
+    r.x += (float)(i % 3 - 1) * 16.0f; r.y += (float)(i / 3 - 1) * 16.0f;
     // a borda da copia deslocada nao pode deixar o clear aparecer
     r.x -= 40.0f; r.y -= 40.0f; r.w += 80.0f; r.h += 80.0f;
     gfx_rect(r, b->d, GFX_ARTE, 0, 0, 0, 0.0f, 1, 1, 1, 1.0f / (float)++n);
@@ -295,7 +304,7 @@ static int borrada(GfxRect r, float raioPx, const char *c, float a) {
       // PONTILHADO como o assado de sempre (abaixo): sem o ruido o degrade
       // lento da arte desfocada sai em faixas de 8 bits no OLED (dono, 11/10,
       // fotos1014/gradiente-banding.jpg).
-      if (ultimo && ultimoH == h && glIsTexture(ultimo)) {
+      if (ultimo && ultimoH == h && gfx_luz_canal_valida(CANAL_BORRADA, ultimo)) {
         gfx_luz_canal_desenhar(ultimo, a, VEU_BORRADA, 1);
         return 1;
       }

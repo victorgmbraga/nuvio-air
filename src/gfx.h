@@ -848,5 +848,12 @@ void gfx_textura(GfxRect r, GLuint tex);
 void gfx_dissolver_tela(float a);
 // Card carregando: a superficie do esqueleto com a luz passando (GFX_ESQUELETO).
 void gfx_esqueleto(GfxRect r, float raio, float cr, float cg, float cb, float ca);
+// Checagem sem glIsTexture() de se `tex` ainda pertence ao canal de fundo `canal`.
+int gfx_luz_canal_valida(int canal, GLuint tex);
+// Atualiza glClearColor e o espelho em CPU de gfx.c (evita glGetFloatv).
+void gfx_clear_color(float r, float g, float b, float a);
+// Hook opcional registrado por text.c para chamadores legados que passam
+// TxtLinha.tex direto a gfx_rect(..., GFX_TEXTO, 0, 0, 0, ...).
+void gfx_definir_cor_texto_fn(int (*fn)(GLuint tex, float rgba[4]));
 
 #endif

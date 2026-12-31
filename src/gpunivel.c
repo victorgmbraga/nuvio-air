@@ -569,25 +569,26 @@ void gpun_quadro_fim(void) {
     GfxRect tela = { 0, 0, NV_TELA_W, NV_TELA_H };
     float asp = gfx_tex_aspect_atual, op = gfx_opacidade_grupo;
     intLigado = 0;
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    glViewport(0, 0, telaW, telaH);
-    gfx_tamanho_alvo(telaW, telaH);
-    glDisable(GL_SCISSOR_TEST);
-    // A janela inteira vai ser coberta pela ampliacao, opaca: nada dela
-    // precisa ser lido. Sem descarte, um clear diz o mesmo a GPU.
-    if (descarte) gpun_descartar_cor(1);
-    else { glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT); }
-    glDisable(GL_BLEND);   // copia RGB E alpha exatos (o furo do video)
-    gfx_tex_aspect_atual = 0.0f;
-    gfx_opacidade_grupo = 1.0f;
-    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     // RCAS reads the upscaled frame back from a drawable-sized target.
+    // Prepare it before binding FBO 0 so we skip an unnecessary bind/clear of
+    // FBO 0 when RCAS is active.
     int rcas = !gfx_hdr_output && upRcas();
     if (rcas && !rcasFbo && alvoCriar(&rcasFbo, &rcasTex, telaW, telaH) != GL_FRAMEBUFFER_COMPLETE) {
       printf("[gpu-nivel] alvo RCAS %dx%d incompleto: sem nitidez\n", telaW, telaH);
       rcasFalhou = 1; rcas = 0;
     }
-    if (rcas) glBindFramebuffer(GL_FRAMEBUFFER, rcasFbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, rcas ? rcasFbo : 0);
+    glViewport(0, 0, telaW, telaH);
+    gfx_tamanho_alvo(telaW, telaH);
+    glDisable(GL_SCISSOR_TEST);
+    // A janela inteira vai ser coberta pela ampliacao, opaca: nada dela
+    // precisa ser lido. Sem descarte, um clear diz o mesmo a GPU.
+    if (descarte) gpun_descartar_cor(rcas ? 0 : 1);
+    else { glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT); }
+    glDisable(GL_BLEND);   // copia RGB E alpha exatos (o furo do video)
+    gfx_tex_aspect_atual = 0.0f;
+    gfx_opacidade_grupo = 1.0f;
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     if (gfx_hdr_output)
       gfx_rect(tela, intTex, GFX_HDR_OUTPUT, (float)gfx_hdr_output, 0, 0, 0, 1, 1, 1, 1);
     else switch (upEtapa()) {
@@ -609,6 +610,8 @@ void gpun_quadro_fim(void) {
     }
     if (rcas) {
       glBindFramebuffer(GL_FRAMEBUFFER, 0);
+      if (descarte) gpun_descartar_cor(1);
+      else { glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT); }
       gfx_rect(tela, rcasTex, GFX_RCAS, upNitidez / 4.0f,
                1.0f / telaW, 1.0f / telaH, 0.0f, 1, 1, 1, 1);
     }
