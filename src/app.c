@@ -1031,6 +1031,7 @@ static int socialDoPerfil;
 static void trocarTela(Tela nova) {
   if (nova == tela) return;
   if (NV_SEM_TV && (nova == TELA_GUIA || nova == TELA_LIVETV_DIAG)) return;   // semconta.h
+  if (NV_SEM_EXPLORAR && nova == TELA_EXPLORAR) return;
   if (nova != TELA_SOCIAL) socialDoPerfil = 0;
   if (tela == TELA_AJUSTES) ajustes_encerrar();
   if (tela == TELA_LIVETV_DIAG) livetvdiag_encerrar();

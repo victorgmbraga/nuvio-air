@@ -30,7 +30,11 @@ static void ajcHLado(int lado, int atual, float x, float y, float w, float h, fl
 static void ajcHSeta(float cx, float cy) { ajc_icone("aj_chevron-right", cx, cy, 26, 0.7f); }
 
 // --- pecas: barra lateral e cartoes do Continuar assistindo -----------------------------
+#if NV_SEM_EXPLORAR
+static const char *const AJC_H_ICO[6] = { "aj_house", "aj_search", "aj_library", "aj_calendar", "aj_user-round", "aj_settings-2" };
+#else
 static const char *const AJC_H_ICO[6] = { "aj_house", "aj_search", "aj_compass", "aj_library", "aj_calendar", "aj_settings-2" };
+#endif
 // Uma linha da barra lateral: ladrilho do icone + barra de rotulo.
 static void ajcHItemRail(float x, float y, float d, const char *ico, int sel, float rot, float a) {
   if (sel) ajc_acento_ret(x, y, d, d, d * 0.3f, a);

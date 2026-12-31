@@ -58,6 +58,10 @@
 #define NV_SEM_VIDRO    NV_LOCAL
 #define NV_SEM_DESCANSO NV_LOCAL
 
+// SEM A ABA EXPLORAR: sai do menu, da opcao "Explorar na barra lateral" e do "Explorar a
+// partir daqui" da pagina do titulo, que abria a mesma tela. app.c recusa a troca para ela.
+#define NV_SEM_EXPLORAR NV_LOCAL
+
 // Textos novos, de telas que so esta build tem. As frases que falavam da conta sao
 // trocadas em i18n() (semconta_textos.h).
 #define NV_LOCAL_TXT_NOVO   "Cole o link do manifest.json do addon. Com \"Digitar pelo celular\" dá para colar vários de uma vez, separados por espaço."

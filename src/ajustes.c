@@ -3167,7 +3167,7 @@ static int ajLayoutSelecionavel(void) { return !telefoneui_ativo(); }
 #ifdef NV_SEM_CONTA
 // FORA DESTA BUILD (semconta.h): servidores pessoais, TV ao vivo, escolha de
 // perfil, logo Classico, Guia de uso, o tour da 2.0, a interface de vidro e a tela de
-// descanso. Nenhum atalho leva a elas. O desfoque da barra lateral vai junto: e do mesmo
+// descanso, a aba Explorar. Nenhum atalho leva a elas. O desfoque da barra lateral vai junto: e do mesmo
 // efeito, e nesta TV so a previa dele existia.
 static int ajRemovido(int op) {
   switch (op) {
@@ -3189,6 +3189,7 @@ static int ajRemovido(int op) {
     case AJ_VIDRO: case AJ_VIDRO_CONTORNO: case AJ_VIDRO_OPAC: case AJ_VIDRO_FOSCO:
     case AJ_VIDRO_QUALIDADE: case AJ_RAIL_BLUR:
     case AJ_ESMAECER: case AJ_DESCANSO_ESTILO: case AJ_DESCANSO_FONTE:
+    case AJ_MENU_EXPLORAR:
       return 1;
     default: return 0;
   }
@@ -3803,7 +3804,7 @@ const char *ajustes_trailer_audio(void) {
 }
 int   ajustes_trailer_fonte(void)     { int v = valor[AJ_TRAILER_FONTE]; return (v >= 0 && v < nValores(AJ_TRAILER_FONTE)) ? v : 0; }
 int  ajustes_envio_auto(void)         { return lig(AJ_ENVIO_AUTO); }
-int  ajustes_menu_explorar(void)      { return lig(AJ_MENU_EXPLORAR); }
+int  ajustes_menu_explorar(void)      { return !NV_SEM_EXPLORAR && lig(AJ_MENU_EXPLORAR); }
 int  ajustes_menu_guia(void)          { return !NV_SEM_TV && lig(AJ_MENU_GUIA); }
 int  ajustes_menu_agenda(void)        { return lig(AJ_MENU_AGENDA); }
 // Sem conta a tela so tem o que mostrar com Trakt ou Simkl (a credencial do app).

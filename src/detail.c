@@ -74,6 +74,7 @@ static TituloTempo detalheTempo;
 #include "recomenda.h"
 #include "reacao.h"
 #include "recenviar.h"
+#include "semconta.h"
 #include "serieaud.h"
 #include "seriefrases.h"
 #include "fundo.h"
@@ -2612,7 +2613,7 @@ static int temTrailer(void) {
 // vizinhanca sabe cruzar.
 static int temExplorar(void) {
   const CatItem *ci = cat_item(idx);
-  if (!ci || !ci->titulo[0]) return 0;
+  if (NV_SEM_EXPLORAR || !ci || !ci->titulo[0]) return 0;
   return !strcmp(ci->tipo, "movie") || !strcmp(ci->tipo, "series");
 }
 // "MAIS OPCOES" (dono, 06/10/2026: "muitos botoes na pagina de titulos"): o

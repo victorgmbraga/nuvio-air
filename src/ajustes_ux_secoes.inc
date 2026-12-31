@@ -442,7 +442,7 @@ static void ajcHomeBarra(int A) {
     { "aj_house", "Início", -1 }, { "aj_search", "Buscar", AJ_DESCOBRIR }, { "aj_compass", "Explorar", AJ_MENU_EXPLORAR },
     { "aj_tv-minimal-play", "Guia TV", AJ_MENU_GUIA }, { "aj_calendar", "Agenda", AJ_MENU_AGENDA },
     { "aj_user-round", "Perfil", AJ_MENU_PERFIL }, { "aj_settings-2", "Ajustes", -1 } };
-  int larga = !ajustes_rail_recolhida() || ajustes_rail_moderna(), i;
+  int larga = !ajustes_rail_recolhida() || ajustes_rail_moderna(), i, n;
   float rw = larga ? 200 : 64;
   ajCenaArte(ajArte(AJA_FUNDO, A), (GfxRect){ ajc.x, ajc.y, 640 * ajc.s, ajc.h }, 22, 0.15f);
   gfx_veu_css((GfxRect){ ajc.x, ajc.y, 640 * 0.6f * ajc.s, ajc.h }, 2, 0, 1.0f, 0.75f);
@@ -450,8 +450,9 @@ static void ajcHomeBarra(int A) {
   CACC(rw + 70, 236, 104, 30, 1);
   if (ajustes_rail_moderna_blur() && ajustes_rail_moderna()) ajcBorrada(ajArte(AJA_FUNDO, A), CR(28, 24, rw, 312), 26 * ajc.s, 1);
   CVID(28, 24, rw, 312, 26);
-  for (i = 0; i < 7; i++) {
-    float iy = 44 + i * 40, al = IT[i].op == AJ_DESCOBRIR || IT[i].op < 0 ? 1.0f : ON(IT[i].op);
+  for (i = n = 0; i < 7; i++) {
+    if (IT[i].op >= 0 && IT[i].op != AJ_DESCOBRIR && !ajOpcaoDisponivel(IT[i].op)) continue;   // item que esta build nao tem
+    float iy = 44 + n++ * 40, al = IT[i].op == AJ_DESCOBRIR || IT[i].op < 0 ? 1.0f : ON(IT[i].op);
     if (i == 0) gfx_cor(CR(36, iy - 6, rw - 16, 32), 0.5f, 1, 1, 1, 0.14f);
     CICON(IT[i].ico, 48, iy, 20, 0.85f * al);
     if (larga) ajcTxt(IT[i].nome, 13, i == 0, 80, iy + 2, rw - 70, (i == 0 ? 1.0f : 0.75f) * al);
@@ -930,7 +931,7 @@ static void ajcRepSeekr(int A) {
 // --- IDIOMAS E LEGENDAS ---------------------------------------------------------------
 // Interface e metadados: o menu e a pagina do titulo no idioma escolhido.
 static void ajcIdiInterface(int A) {
-  static const char *const M[4] = { "Início", "Buscar", "Explorar", "Ajustes" };
+  static const char *const M[4] = { "Início", "Buscar", NV_SEM_EXPLORAR ? "Biblioteca" : "Explorar", "Ajustes" };
   int i;
   ajCenaArte(ajArte(AJA_FUNDO, A), (GfxRect){ ajc.x, ajc.y, 640 * ajc.s, ajc.h }, 22, 0.55f);
   CVID(36, 36, 210, 288, 24);
