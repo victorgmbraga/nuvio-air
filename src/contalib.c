@@ -172,7 +172,7 @@ static void urlInteira(const char *p, const char *f, const char *chave,
 int contalib_ler_biblioteca(const char *json) {
   ContaLibItem *novo;
   ContaLibItem linha;
-  const char *p;
+  const char *p, *f;
   int *seq;
   int total, cap, k = 0, lidas = 0, fora = 0, i, j;
 
@@ -191,8 +191,8 @@ int contalib_ler_biblioteca(const char *json) {
   seq = (int *)calloc((size_t)cap, sizeof *seq);
   if (!novo || !seq) { free(novo); free(seq); return -1; }
 
-  for (p = js_raiz_array(json); p; p = js_prox(js_fim(p))) {
-    const char *f = js_fim(p);
+  for (p = js_raiz_array(json); p; p = js_prox(f)) {
+    f = js_fim(p);
     ContaLibItem *d = &linha;
     char t[24];
     int vaga;
@@ -293,7 +293,7 @@ int contalib_ler_biblioteca(const char *json) {
 
 int contalib_ler_vistos(const char *json) {
   ContaVisto *novo;
-  const char *p;
+  const char *p, *f;
   int total, k = 0;
 
   total = contarLinhas(json);
@@ -302,8 +302,8 @@ int contalib_ler_vistos(const char *json) {
   novo = (ContaVisto *)calloc((size_t)total, sizeof *novo);
   if (!novo) return -1;
 
-  for (p = js_raiz_array(json); p && k < total; p = js_prox(js_fim(p))) {
-    const char *f = js_fim(p);
+  for (p = js_raiz_array(json); p && k < total; p = js_prox(f)) {
+    f = js_fim(p);
     ContaVisto *d = &novo[k];
     char t[24];
     memset(d, 0, sizeof *d);   // mesma razao da leitura de biblioteca

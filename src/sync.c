@@ -1212,7 +1212,7 @@ static int puxarCatHome(const char *corpo) {
   return 1;
 }
 
-static void puxarSoLeitura(void) {
+static void puxarEstruturaHome(void) {
   char corpo[160];
   int perfil = perfis_ativo();
 
@@ -1221,6 +1221,15 @@ static void puxarSoLeitura(void) {
   cColecoes = guardarOuCopia(CC_COLECOES, perfil, cColecoes, &colBlob);
   // Collections RPC may return an object: a zero array count is still a successful blob.
   if (cColecoes >= 0 && colBlob) temColBlob = 1;
+
+  snprintf(corpo, sizeof corpo,
+           "{\"p_profile_id\":%d,\"p_platform\":\"home_catalog_shared\"}", perfil);
+  temCatHome = puxarCatHome(corpo);
+}
+
+static void puxarSoLeitura(void) {
+  char corpo[160];
+  int perfil = perfis_ativo();
 
   // A BIBLIOTECA E PAGINADA, e o codigo antigo nao mandava a pagina.
   //
@@ -1259,10 +1268,6 @@ static void puxarSoLeitura(void) {
   snprintf(corpo, sizeof corpo,
            "{\"p_profile_id\":%d,\"p_platform\":\"tv\"}", perfil);
   temAjustesPerfil = puxarAjustesPerfil(corpo);
-
-  snprintf(corpo, sizeof corpo,
-           "{\"p_profile_id\":%d,\"p_platform\":\"home_catalog_shared\"}", perfil);
-  temCatHome = puxarCatHome(corpo);
 }
 
 // O SERVIDOR DA CONTA CAIU NO MEIO DO CICLO (os addons falharam com 5xx/429/
@@ -1403,10 +1408,12 @@ static void *rodar(void *u) {
   // Sem memoria/fio, a mesma operacao em serie preserva o resultado.
   if (!progresso) nProgresso = progressoPuxar(perfilDoCiclo, sessaoDoCiclo);
   puxarCredenciais();
-  puxarSoLeitura();
-  // Somente estes dois corpos passam ao principal. Os pushes nao os leem;
-  // ajustesBlob, credenciais e as demais caixas conservam a porteira final.
+  puxarEstruturaHome();
+  // Somente colecoes e ordem da home passam ao principal antes das paginas
+  // de biblioteca/vistos. Os pushes nao os leem; ajustesBlob, credenciais e
+  // as demais caixas conservam a porteira final.
   PRONTO_PUBLICAR(estruturaCedo, 1);
+  puxarSoLeitura();
   // O dono do ciclo nao sai nem comeca push antes de o pull de progresso
   // terminar. Assim nenhum pedido sobrevive aos seus dados ou a um novo sync.
   if (progresso) {
@@ -1797,17 +1804,54 @@ void sync_passo(unsigned agoraMs) {
   // fica fora daqui pelo filtro de contalib_aplicar_catalogo.
   if (temBibBlob && bibBlob) {
     int before = contalib_n(), kept = 0;
-    for (int i = 0; i < before; i++) {
-      const ContaLibItem *old = contalib_item(i);
-      for (const char *p = js_raiz_array(bibBlob); p; p = js_prox(js_fim(p))) {
-        char id[24];
-        if (js_texto(p, js_fim(p), "content_id", id, sizeof id) && !strcmp(old->id, id)) {
-          kept++; break;
+    char (*oldIds)[24] = NULL;
+    int *ht = NULL;
+    size_t hcap = 0;
+    if (before > 0) {
+      hcap = 16;
+      while (hcap < (size_t)before * 2) hcap <<= 1;
+      oldIds = malloc((size_t)before * sizeof *oldIds);
+      ht = malloc(hcap * sizeof *ht);
+      if (oldIds && ht) {
+        memset(ht, -1, hcap * sizeof *ht);
+        for (int i = 0; i < before; i++) {
+          const ContaLibItem *old = contalib_item(i);
+          if (!old || !old->id[0]) { oldIds[i][0] = 0; continue; }
+          snprintf(oldIds[i], sizeof oldIds[i], "%s", old->id);
+          unsigned h = 2166136261u;
+          for (const unsigned char *s = (const unsigned char *)oldIds[i]; *s; s++)
+            h = (h ^ *s) * 16777619u;
+          size_t slot = h & (hcap - 1);
+          while (ht[slot] >= 0 && strcmp(oldIds[ht[slot]], oldIds[i]))
+            slot = (slot + 1) & (hcap - 1);
+          if (ht[slot] < 0) ht[slot] = i;
         }
+      } else {
+        free(oldIds); oldIds = NULL;
+        free(ht); ht = NULL;
       }
     }
     int accepted = contalib_ler_biblioteca(bibBlob);
-    if (accepted > 0) contalib_aplicar_catalogo();
+    if (accepted > 0) {
+      if (oldIds && ht) {
+        int after = contalib_n();
+        for (int i = 0; i < after; i++) {
+          const ContaLibItem *it = contalib_item(i);
+          if (!it || !it->id[0]) continue;
+          unsigned h = 2166136261u;
+          for (const unsigned char *s = (const unsigned char *)it->id; *s; s++)
+            h = (h ^ *s) * 16777619u;
+          size_t slot = h & (hcap - 1);
+          while (ht[slot] >= 0) {
+            if (!strcmp(oldIds[ht[slot]], it->id)) { kept++; break; }
+            slot = (slot + 1) & (hcap - 1);
+          }
+        }
+      }
+      contalib_aplicar_catalogo();
+    }
+    free(oldIds);
+    free(ht);
     printf("[library-sync] source=account profile=%d effective=%d added=%d removed=%d kept=%d accepted=%d\n",
            perfilDoCiclo, ajustes_fonte_biblioteca(), accepted > 0 ? accepted - kept : 0,
            accepted > 0 ? before - kept : 0, accepted > 0 ? kept : before, accepted >= 0);
