@@ -52,6 +52,17 @@ static const char *fimTextoEm(const char *p, const char *fim) {
   }
   return NULL;
 }
+/* Mesmo que fimTextoEm, mas sem precisar de strlen(p) quando o limite e o NUL. */
+static const char *fimTextoNul(const char *p) {
+  for (p++; *p; p++) {
+    if (*p == '"') return p;
+    if (*p == '\\') {
+      if (!p[1]) return NULL;
+      p++;
+    }
+  }
+  return NULL;
+}
 static const char *achaChave(const char *ini, const char *fim, const char *chave) {
   const char *p = ini;
   size_t n;
@@ -108,10 +119,8 @@ static int escapeU(const char *p, const char *fim, char *dst, size_t *k, size_t 
   return usados;
 }
 
-static int lerTextoEm2(const char *p, const char *fim, char *dst, size_t tam, int linhas) {
-  const char *fecha;
+static int decodificarTexto(const char *p, const char *fecha, char *dst, size_t tam, int linhas) {
   size_t k = 0;
-  if (p >= fim || *p != '"' || !(fecha = fimTextoEm(p, fim))) return 0;
   p++;
   while (p < fecha && k + 1 < tam) {
     if (*p == '\\' && fecha - p >= 2) {
@@ -130,7 +139,7 @@ static int lerTextoEm2(const char *p, const char *fim, char *dst, size_t tam, in
   // sinopse em russo ou ucraniano gasta 2 bytes por letra e estoura o buffer
   // de 900 com facilidade; o byte solto no fim vira um quadrado na tela. Volta
   // ate a fronteira do ultimo caractere inteiro.
-  if (*p && *p != '"' && k > 0 && ((unsigned char)dst[k - 1] & 0x80)) {
+  if (p < fecha && k > 0 && ((unsigned char)dst[k - 1] & 0x80)) {
     size_t j = k;
     while (j > 0 && ((unsigned char)dst[j - 1] & 0xC0) == 0x80) j--;
     if (j > 0) {
@@ -143,15 +152,30 @@ static int lerTextoEm2(const char *p, const char *fim, char *dst, size_t tam, in
   return k > 0;
 }
 
+static int lerTextoEm2(const char *p, const char *fim, char *dst, size_t tam, int linhas) {
+  const char *fecha;
+  if (p >= fim || *p != '"' || !(fecha = fimTextoEm(p, fim))) return 0;
+  return decodificarTexto(p, fecha, dst, tam, linhas);
+}
+
 static int lerTextoEm(const char *p, const char *fim, char *dst, size_t tam) {
   return lerTextoEm2(p, fim, dst, tam, 0);
 }
 
 // Elemento de texto que ja se tem na mao (p na aspa de abertura), sem chave
 // para procurar: "genre":["Not\u00edcias"]. Mesmo decodificador do js_texto.
+// Encontra apenas a aspa de fechamento sem chamar strlen(p) (O(|string|)).
 int js_cadeia(const char *p, char *dst, size_t tam) {
-  if (!p || tam == 0) return 0;
-  return lerTextoEm(p, p + strlen(p), dst, tam);
+  const char *fecha;
+  if (!p || !dst || tam == 0 || *p != '"') return 0;
+  fecha = fimTextoNul(p);
+  return fecha ? decodificarTexto(p, fecha, dst, tam, 0) : 0;
+}
+
+int js_cadeia_em(const char *p, const char *fim, char *dst, size_t tam) {
+  if (!p || !dst || tam == 0) return 0;
+  if (!fim) return js_cadeia(p, dst, tam);
+  return lerTextoEm(p, fim, dst, tam);
 }
 
 int js_texto(const char *ini, const char *fim, const char *chave,

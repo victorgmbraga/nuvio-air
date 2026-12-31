@@ -65,7 +65,7 @@ static inline const char *valorRaiz(const char *ini, const char *fim, const char
 static inline int txtRaiz(const char *ini, const char *fim, const char *chave, char *dst, size_t tam) {
   const char *v = valorRaiz(ini, fim, chave);
   if (!v || *v != '"') return 0;
-  return js_cadeia(v, dst, tam);
+  return js_cadeia_em(v, fim, dst, tam);
 }
 static inline double numRaiz(const char *ini, const char *fim, const char *chave, double padrao) {
   const char *v = valorRaiz(ini, fim, chave);

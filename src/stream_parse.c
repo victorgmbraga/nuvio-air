@@ -64,10 +64,45 @@ static const char *buscaEm(const char *ini, const char *fim, const char *termo) 
   return NULL;
 }
 
-static const char *objetoRaiz(const char *p, const char *fim, const char *nome) {
-  const char *v = valorRaiz(p, fim, nome), *f;
-  if (!v || *v != '{' || !(f = js_fim(v)) || f <= v || f > fim || f[-1] != '}') return NULL;
-  return v;
+typedef struct {
+  const char *ini;
+  const char *fim;
+} SubObj;
+
+typedef struct {
+  SubObj obj;
+  SubObj bh;
+  SubObj cr;
+  SubObj st;
+  SubObj raw;
+  SubObj parsed;
+  SubObj parsedRaiz;
+  SubObj data;
+  SubObj parsedFile;
+} StreamObjs;
+
+static SubObj subObjRaiz(SubObj pai, const char *nome) {
+  SubObj r = {NULL, NULL};
+  const char *v, *f;
+  if (!pai.ini || !pai.fim) return r;
+  v = valorRaiz(pai.ini, pai.fim, nome);
+  if (!v || *v != '{' || !(f = js_fim(v)) || f <= v || f > pai.fim || f[-1] != '}') return r;
+  r.ini = v;
+  r.fim = f;
+  return r;
+}
+
+static void resolverSubObjs(StreamObjs *o) {
+  o->st = subObjRaiz(o->cr, "stream");
+  o->raw = subObjRaiz(o->st, "raw");
+  o->parsed = subObjRaiz(o->raw, "parsed");
+  if (!o->parsed.ini && o->st.ini) o->parsed = subObjRaiz(o->st, "parsed");
+  if (!o->parsed.ini && o->cr.ini) o->parsed = subObjRaiz(o->cr, "parsed");
+  if (!o->raw.ini) o->raw = subObjRaiz(o->obj, "raw");
+  if (!o->parsed.ini && o->raw.ini) o->parsed = subObjRaiz(o->raw, "parsed");
+  o->parsedRaiz = subObjRaiz(o->obj, "parsed");
+  o->data = subObjRaiz(o->obj, "streamData");
+  o->parsedFile = subObjRaiz(o->data, "parsedFile");
 }
 
 // A chave ja foi localizada na profundidade correta. Limita a decodificacao
@@ -77,7 +112,7 @@ static int textoRaiz(const char *p, const char *fim, const char *nome, char *dst
   if (!v || *v != '"' || !tam) return 0;
   for (f = v + 1; f < fim && *f != '"'; f++) if (*f == '\\' && f + 1 < fim) f++;
   if (f >= fim || (size_t)(f - v - 1) >= tam) return 0;
-  return js_cadeia(v, dst, tam);
+  return js_cadeia_em(v, f + 1, dst, tam);
 }
 static int textoRaizLinhas(const char *p, const char *fim, const char *nome, char *dst, unsigned tam) {
   const char *chave = NULL, *v = propriedadeRaiz(p, fim, nome, &chave), *f;
@@ -95,7 +130,7 @@ static int campoFiltro(const char *v, const char *fim, char *dst, unsigned tam) 
   dst[0] = 0;
   if (*v == '"') {
     for (f = v + 1; f < fim && *f != '"'; f++) if (*f == '\\' && f + 1 < fim) f++;
-    return f < fim && (size_t)(f - v - 1) < tam && js_cadeia(v, dst, tam);
+    return f < fim && (size_t)(f - v - 1) < tam && js_cadeia_em(v, f + 1, dst, tam);
   }
   if (*v == '[') {
     const char *af = js_fim(v), *q = v + 1;
@@ -107,7 +142,7 @@ static int campoFiltro(const char *v, const char *fim, char *dst, unsigned tam) 
       if (q >= af - 1) break;
       if (*q != '"') { dst[0] = 0; return 0; }
       for (f = q + 1; f < af - 1 && *f != '"'; f++) if (*f == '\\' && f + 1 < af - 1) f++;
-      if (f >= af - 1 || (size_t)(f - q - 1) >= sizeof item || !js_cadeia(q, item, sizeof item)) {
+      if (f >= af - 1 || (size_t)(f - q - 1) >= sizeof item || !js_cadeia_em(q, f + 1, item, sizeof item)) {
         dst[0] = 0; return 0;
       }
       size_t n = strlen(item);
@@ -131,12 +166,12 @@ static int campoFiltro(const char *v, const char *fim, char *dst, unsigned tam) 
   return 1;
 }
 
-static void camposFiltro(const char *const *objetos, int n, const char *fim,
+static void camposFiltro(const SubObj *objetos, int n,
                           const char *const *nomes, char *dst, unsigned tam) {
   dst[0] = 0;
-  for (int i = 0; i < n; i++) if (objetos[i])
+  for (int i = 0; i < n; i++) if (objetos[i].ini)
     for (int j = 0; nomes[j]; j++)
-      if (campoFiltro(valorRaiz(objetos[i], js_fim(objetos[i]), nomes[j]), fim, dst, tam)) return;
+      if (campoFiltro(valorRaiz(objetos[i].ini, objetos[i].fim, nomes[j]), objetos[i].fim, dst, tam)) return;
 }
 
 // Inteiro decimal sem arredondamento de double. Ao contrario do StreamFit,
@@ -186,21 +221,10 @@ static uint64_t bytesTextoFiltro(const char *texto) {
   return 0;
 }
 
-static void metadadosFiltro(const char *obj, const char *fim, const char *nome,
+static void metadadosFiltro(const StreamObjs *o, const char *nome,
                              const char *descricao, const char *titulo, Stream *s) {
-  const char *cr = objetoRaiz(obj, fim, "clientResolve");
-  const char *st = cr ? objetoRaiz(cr, js_fim(cr), "stream") : NULL;
-  const char *raw = st ? objetoRaiz(st, js_fim(st), "raw") : NULL;
-  const char *parsed = raw ? objetoRaiz(raw, js_fim(raw), "parsed") : NULL;
-  if (!parsed && st) parsed = objetoRaiz(st, js_fim(st), "parsed");
-  if (!parsed && cr) parsed = objetoRaiz(cr, js_fim(cr), "parsed");
-  if (!raw) raw = objetoRaiz(obj, fim, "raw");
-  if (!parsed && raw) parsed = objetoRaiz(raw, js_fim(raw), "parsed");
-  if (!parsed) parsed = objetoRaiz(obj, fim, "parsed");
-  const char *data = objetoRaiz(obj, fim, "streamData");
-  const char *parsedFile = data ? objetoRaiz(data, js_fim(data), "parsedFile") : NULL;
-  const char *bh = objetoRaiz(obj, fim, "behaviorHints");
-  const char *objetos[] = {parsedFile, parsed, raw, st, cr, obj};
+  SubObj parsed = o->parsed.ini ? o->parsed : o->parsedRaiz;
+  const SubObj objetos[] = {o->parsedFile, parsed, o->raw, o->st, o->cr, o->obj};
   static const char *const chaves[FONTEFILTRO_N][4] = {
     {"resolution", "videoResolution", NULL},
     {"quality", NULL},
@@ -212,26 +236,26 @@ static void metadadosFiltro(const char *obj, const char *fim, const char *nome,
   };
   char campos[FONTEFILTRO_N][512], grupo[128] = "", nomeCompleto[1024] = "", texto[6144];
   for (int k = 0; k < FONTEFILTRO_N; k++)
-    camposFiltro(objetos, 6, fim, chaves[k], campos[k], sizeof campos[k]);
+    camposFiltro(objetos, 6, chaves[k], campos[k], sizeof campos[k]);
   // O leitor de faixas ja validou audioTracks/languages. Legendas nao sao
   // evidencia de audio, e a preferencia de idioma nao declara uma faixa.
   if (!campos[FONTEFILTRO_LINGUAS][0] && s->audioIdiomas[0])
     snprintf(campos[FONTEFILTRO_LINGUAS], sizeof campos[FONTEFILTRO_LINGUAS], "%s", s->audioIdiomas);
   static const char *const grupoChaves[] = {"group", "releaseGroup", "release_group", NULL};
-  camposFiltro(objetos, 6, fim, grupoChaves, grupo, sizeof grupo);
-  if (!textoRaiz(obj, fim, "filename", nomeCompleto, sizeof nomeCompleto) &&
-      !(bh && textoRaiz(bh, js_fim(bh), "filename", nomeCompleto, sizeof nomeCompleto)) &&
-      !(cr && textoRaiz(cr, js_fim(cr), "filename", nomeCompleto, sizeof nomeCompleto)) &&
-      !(raw && textoRaiz(raw, js_fim(raw), "filename", nomeCompleto, sizeof nomeCompleto)) && raw)
-    textoRaiz(raw, js_fim(raw), "torrentName", nomeCompleto, sizeof nomeCompleto);
+  camposFiltro(objetos, 6, grupoChaves, grupo, sizeof grupo);
+  if (!textoRaiz(o->obj.ini, o->obj.fim, "filename", nomeCompleto, sizeof nomeCompleto) &&
+      !(o->bh.ini && textoRaiz(o->bh.ini, o->bh.fim, "filename", nomeCompleto, sizeof nomeCompleto)) &&
+      !(o->cr.ini && textoRaiz(o->cr.ini, o->cr.fim, "filename", nomeCompleto, sizeof nomeCompleto)) &&
+      !(o->raw.ini && textoRaiz(o->raw.ini, o->raw.fim, "filename", nomeCompleto, sizeof nomeCompleto)) && o->raw.ini)
+    textoRaiz(o->raw.ini, o->raw.fim, "torrentName", nomeCompleto, sizeof nomeCompleto);
   snprintf(s->arquivo, sizeof s->arquivo, "%.*s", (int)sizeof s->arquivo - 1, nomeCompleto);
   // Mantem title e description mesmo quando ambos existem; nao usa URL,
   // cabecalhos ou nome do provedor como evidencia de formato/idioma/grupo.
   snprintf(texto, sizeof texto, "%s\n%s\n%s", nome, descricao, titulo);
   uint64_t bytes = s->tamanhoBytes;
-  if (!bytes && bh) bytes = bytesFiltro(valorRaiz(bh, js_fim(bh), "videoSize"), js_fim(bh));
-  if (!bytes && raw) bytes = bytesFiltro(valorRaiz(raw, js_fim(raw), "size"), js_fim(raw));
-  if (!bytes) bytes = bytesFiltro(valorRaiz(obj, fim, "videoSize"), fim);
+  if (!bytes && o->bh.ini) bytes = bytesFiltro(valorRaiz(o->bh.ini, o->bh.fim, "videoSize"), o->bh.fim);
+  if (!bytes && o->raw.ini) bytes = bytesFiltro(valorRaiz(o->raw.ini, o->raw.fim, "size"), o->raw.fim);
+  if (!bytes) bytes = bytesFiltro(valorRaiz(o->obj.ini, o->obj.fim, "videoSize"), o->obj.fim);
   if (!bytes) bytes = bytesTextoFiltro(texto);
   FonteFiltroEntrada e = {
     .resolucao = campos[FONTEFILTRO_RESOLUCAO], .qualidade = campos[FONTEFILTRO_QUALIDADE],
@@ -353,8 +377,7 @@ static int faixasUtf8(const unsigned char *p) {
 }
 static int faixasTexto(const char *p, const char *fim, char *dst, unsigned tam) {
   const char *f = faixasFimTexto(p, fim);
-  char json[1024];
-  if (!f || !tam || (size_t)(f - p) >= sizeof json || (size_t)(f - p - 2) >= tam) return 0;
+  if (!f || !tam || (size_t)(f - p) >= 1024 || (size_t)(f - p - 2) >= tam) return 0;
   // O decodificador geral converte alguns controles em espacos. Aqui nao
   // aceitar "en\\u0000..." nem valores com quebras que parecam cabecalhos.
   for (const char *q = p + 1; q < f - 1; q++) if (*q == '\\') {
@@ -366,8 +389,7 @@ static int faixasTexto(const char *p, const char *fim, char *dst, unsigned tam) 
       q += 4;
     }
   }
-  memcpy(json, p, (size_t)(f - p)); json[f - p] = 0;
-  return js_cadeia(json, dst, tam) && faixasUtf8((const unsigned char *)dst);
+  return js_cadeia_em(p, f, dst, tam) && faixasUtf8((const unsigned char *)dst);
 }
 static void faixaIdiomaAdicionar(char *dst, unsigned tam, const char *ini, const char *fim) {
   char idioma[128];
@@ -730,65 +752,52 @@ static void faixasCampoTexto(const char *obj, const char *fim, const char *campo
   if (!s->audioIdiomas[0]) memcpy(s->audioIdiomas, audio, sizeof audio);
   if (!s->legendaIdiomas[0]) memcpy(s->legendaIdiomas, subs, sizeof subs);
 }
-static void metadadosFaixas(const char *obj, const char *fim, Stream *s) {
-  const char *cr = objetoRaiz(obj, fim, "clientResolve");
-  const char *st = cr ? objetoRaiz(cr, js_fim(cr), "stream") : NULL;
-  const char *raw = st ? objetoRaiz(st, js_fim(st), "raw") : NULL;
-  const char *parsed = raw ? objetoRaiz(raw, js_fim(raw), "parsed") : NULL;
-  if (!parsed && st) parsed = objetoRaiz(st, js_fim(st), "parsed");
-  if (!parsed && cr) parsed = objetoRaiz(cr, js_fim(cr), "parsed");
-  if (!raw) raw = objetoRaiz(obj, fim, "raw");
-  if (!parsed && raw) parsed = objetoRaiz(raw, js_fim(raw), "parsed");
-  const char *parsedRaiz = objetoRaiz(obj, fim, "parsed");
-  const char *data = objetoRaiz(obj, fim, "streamData");
-  const char *parsedFile = data ? objetoRaiz(data, js_fim(data), "parsedFile") : NULL;
-  const char *objetos[] = {parsedFile, parsed, parsedRaiz, raw, st, cr, obj};
+static void metadadosFaixas(const StreamObjs *o, Stream *s) {
+  const SubObj objetos[] = {o->parsedFile, o->parsed, o->parsedRaiz, o->raw, o->st, o->cr, o->obj};
   static const char *const audio[] = {"audioLanguages", "audio_languages", "audioTracks", "audio_tracks"};
   static const char *const subs[] = {"subtitleLanguages", "subtitle_languages", "subtitleTracks", "subtitle_tracks"};
-  for (unsigned k = 0; k < sizeof objetos / sizeof *objetos; k++) if (objetos[k]) {
-    const char *f = js_fim(objetos[k]);
+  for (unsigned k = 0; k < sizeof objetos / sizeof *objetos; k++) if (objetos[k].ini) {
     for (unsigned j = 0; j < sizeof audio / sizeof *audio; j++)
-      faixasCampo(objetos[k], f, audio[j], s->audioIdiomas, sizeof s->audioIdiomas, j >= 2);
+      faixasCampo(objetos[k].ini, objetos[k].fim, audio[j], s->audioIdiomas, sizeof s->audioIdiomas, j >= 2);
     for (unsigned j = 0; j < sizeof subs / sizeof *subs; j++)
-      faixasCampo(objetos[k], f, subs[j], s->legendaIdiomas, sizeof s->legendaIdiomas, j >= 2);
-    const char *tracks = objetoRaiz(objetos[k], f, "tracks");
-    if (tracks) {
-      const char *tf = js_fim(tracks);
-      faixasCampo(tracks, tf, "audio", s->audioIdiomas, sizeof s->audioIdiomas, 1);
-      faixasCampo(tracks, tf, "subtitles", s->legendaIdiomas, sizeof s->legendaIdiomas, 1);
-      faixasCampo(tracks, tf, "subtitle", s->legendaIdiomas, sizeof s->legendaIdiomas, 1);
+      faixasCampo(objetos[k].ini, objetos[k].fim, subs[j], s->legendaIdiomas, sizeof s->legendaIdiomas, j >= 2);
+    SubObj tracks = subObjRaiz(objetos[k], "tracks");
+    if (tracks.ini) {
+      faixasCampo(tracks.ini, tracks.fim, "audio", s->audioIdiomas, sizeof s->audioIdiomas, 1);
+      faixasCampo(tracks.ini, tracks.fim, "subtitles", s->legendaIdiomas, sizeof s->legendaIdiomas, 1);
+      faixasCampo(tracks.ini, tracks.fim, "subtitle", s->legendaIdiomas, sizeof s->legendaIdiomas, 1);
     }
   }
   // AIOStreams separa explicitamente languages (audio) de subtitles no
   // ParsedFile. So estes caminhos documentados autorizam o nome generico.
   // https://github.com/Viren070/AIOStreams/blob/main/packages/core/src/db/schemas.ts
-  if (parsedFile) {
-    faixasCampo(parsedFile, js_fim(parsedFile), "languages", s->audioIdiomas, sizeof s->audioIdiomas, 0);
-    faixasCampo(parsedFile, js_fim(parsedFile), "subtitles", s->legendaIdiomas, sizeof s->legendaIdiomas, 0);
+  if (o->parsedFile.ini) {
+    faixasCampo(o->parsedFile.ini, o->parsedFile.fim, "languages", s->audioIdiomas, sizeof s->audioIdiomas, 0);
+    faixasCampo(o->parsedFile.ini, o->parsedFile.fim, "subtitles", s->legendaIdiomas, sizeof s->legendaIdiomas, 0);
   }
-  if (parsed) {
-    faixasCampo(parsed, js_fim(parsed), "languages", s->audioIdiomas, sizeof s->audioIdiomas, 0);
-    faixasCampo(parsed, js_fim(parsed), "subtitles", s->legendaIdiomas, sizeof s->legendaIdiomas, 0);
+  if (o->parsed.ini) {
+    faixasCampo(o->parsed.ini, o->parsed.fim, "languages", s->audioIdiomas, sizeof s->audioIdiomas, 0);
+    faixasCampo(o->parsed.ini, o->parsed.fim, "subtitles", s->legendaIdiomas, sizeof s->legendaIdiomas, 0);
   }
   // Stremio stream.subtitles sao legendas anexadas a ESTA fonte. Nao buscar
   // no objeto de resposta/titulo, nem afirmar que estas faixas sao embutidas.
-  faixasCampo(obj, fim, "subtitles", s->legendaIdiomas, sizeof s->legendaIdiomas, 1);
+  faixasCampo(o->obj.ini, o->obj.fim, "subtitles", s->legendaIdiomas, sizeof s->legendaIdiomas, 1);
   // Valores estruturados continuam prioritarios, por tipo. Na falta deles,
   // ler somente secoes declaradas no texto DESTA fonte, nunca seu name,
   // provedor, filename, filtro de idiomas ou faixas descobertas pelo player.
-  faixasCampoTexto(obj, fim, "description", s);
-  faixasCampoTexto(obj, fim, "title", s);
+  faixasCampoTexto(o->obj.ini, o->obj.fim, "description", s);
+  faixasCampoTexto(o->obj.ini, o->obj.fim, "title", s);
 }
 
 // Decimal integers only, parsed without double rounding. Numeric strings
 // are accepted for compatibility, but fractions/exponents/overflow are
 // unavailable for fit. Legacy display size remains separate below.
-static uint64_t bytesExatos(const char *obj, const char *fim) {
-  const char *bh = valorRaiz(obj, fim, "behaviorHints"), *p, *bf;
+static uint64_t bytesExatos(SubObj bh) {
+  const char *p, *bf = bh.fim;
   uint64_t valor = 0;
   int quoted;
-  if (!bh || *bh != '{' || !(bf = js_fim(bh)) || bf > fim) return 0;
-  p = valorRaiz(bh, bf, "videoSize");
+  if (!bh.ini || !bf) return 0;
+  p = valorRaiz(bh.ini, bf, "videoSize");
   if (!p) return 0;
   quoted = *p == '"'; if (quoted) p++;
   if (p >= bf || !isdigit((unsigned char)*p)) return 0;
@@ -978,10 +987,9 @@ static int marcaEmCache(const char *p, const char *fim) {
 
 // Booleano da PROPRIA fonte, nao de cabecalhos nem da fonte seguinte.
 // 0 = ausente/invalido; -1 = false; 1 = true. Strings e numeros nao contam.
-static int cacheDeclarado(const char *p, const char *fim) {
-  const char *cr = objetoRaiz(p, fim, "clientResolve");
-  if (!cr) return 0;
-  const char *f = js_fim(cr), *v = valorRaiz(cr, f, "isCached");
+static int cacheDeclarado(SubObj cr) {
+  if (!cr.ini || !cr.fim) return 0;
+  const char *f = cr.fim, *v = valorRaiz(cr.ini, f, "isCached");
   if (!v) return 0;
   unsigned n = *v == 't' ? 4 : 5;
   if (f - v < n || memcmp(v, n == 4 ? "true" : "false", n)) return 0;
@@ -1057,9 +1065,12 @@ int stream_extrair(const char *json, const char *provedor, Stream **saida) {
   p = js_array(json, json + strlen(json), "streams");
   while (p && *p == '{') {
     Stream s = {0};
+    StreamObjs o = {0};
     char titulo[2048] = "", nomeFonte[1024] = "", texto[5000];
     fim = js_fim(p);
     if (!fim || fim <= p) break;
+    o.obj.ini = p;
+    o.obj.fim = fim;
     // externalUrl abre fora do player; sem midia/hash a fonte fica oculta.
     js_texto_raiz_em(p, fim, "url", s.url, sizeof s.url);
     if (strlen(s.url) == sizeof s.url - 1) {
@@ -1071,19 +1082,19 @@ int stream_extrair(const char *json, const char *provedor, Stream **saida) {
       free(url);
       if (!ok) { p = js_prox(fim); continue; }
     }
-    { const char *bh = valorRaiz(p, fim, "behaviorHints");
-      const char *hint = bh ? valorRaiz(bh, fim, "notWebReady") : NULL;
-      s.notWebReady = hint && fim - hint >= 4 && !memcmp(hint, "true", 4) &&
-        (hint + 4 == fim || hint[4] == ',' || hint[4] == '}' || isspace((unsigned char)hint[4]));
+    o.bh = subObjRaiz(o.obj, "behaviorHints");
+    { const char *hint = o.bh.ini ? valorRaiz(o.bh.ini, o.bh.fim, "notWebReady") : NULL;
+      s.notWebReady = hint && o.bh.fim - hint >= 4 && !memcmp(hint, "true", 4) &&
+        (hint + 4 == o.bh.fim || hint[4] == ',' || hint[4] == '}' || isspace((unsigned char)hint[4]));
     }
+    o.cr = subObjRaiz(o.obj, "clientResolve");
     s.fileIdx = -1;
     // Torrent puro: sem url, com infoHash (no topo ou dentro de clientResolve,
     // como o AIOStreams manda). A url nasce depois, no debrid.
     if (!s.url[0] || strncmp(s.url, "http", 4)) {
-      const char *cr = objetoRaiz(p, fim, "clientResolve");
       s.url[0] = 0;
-      if (!js_texto(p, fim, "infoHash", s.infoHash, sizeof s.infoHash) && cr)
-        js_texto(cr, fim, "infoHash", s.infoHash, sizeof s.infoHash);
+      if (!js_texto(p, fim, "infoHash", s.infoHash, sizeof s.infoHash) && o.cr.ini)
+        js_texto(o.cr.ini, o.cr.fim, "infoHash", s.infoHash, sizeof s.infoHash);
       double indice = js_num(p, fim, "fileIdx", -1);
       if (isfinite(indice) && indice >= 0 && indice <= INT_MAX)
         s.fileIdx = (int)indice;
@@ -1091,12 +1102,12 @@ int stream_extrair(const char *json, const char *provedor, Stream **saida) {
     } else {
       // Fonte com link: o hash, quando o addon manda, so serve para achar o
       // torrent na conta TorBox (partes.h). Nao vira infoHash.
-      const char *cr = objetoRaiz(p, fim, "clientResolve");
-      if (!js_texto(p, fim, "infoHash", s.hashTorrent, sizeof s.hashTorrent) && cr)
-        js_texto(cr, fim, "infoHash", s.hashTorrent, sizeof s.hashTorrent);
+      if (!js_texto(p, fim, "infoHash", s.hashTorrent, sizeof s.hashTorrent) && o.cr.ini)
+        js_texto(o.cr.ini, o.cr.fim, "infoHash", s.hashTorrent, sizeof s.hashTorrent);
     }
     // Without a complete URL/hash there is nothing to play.
     if (s.infoHash[0] || !strncmp(s.url, "http", 4)) {
+      resolverSubObjs(&o);
       js_texto_raiz_em(p, fim, "name", s.rotulo, sizeof s.rotulo);
       // So o name da PROPRIA fonte, inteiro, conta para o FHD (#402): o
       // rotulo de 192 bytes pode cortar "...FHDx" em "...FHD", e o provedor
@@ -1106,34 +1117,17 @@ int stream_extrair(const char *json, const char *provedor, Stream **saida) {
         fhd = fhdNoNome(nomeFonte);
       textoRaizLinhas(p, fim, "description", s.descricao, sizeof s.descricao);
       textoRaizLinhas(p, fim, "title", titulo, sizeof titulo);
-      int cache = cacheDeclarado(p, fim);
+      int cache = cacheDeclarado(o.cr);
       s.emCache = cache > 0 || (cache == 0 && marcaEmCache(p, fim));
       s.cacheNegado = cache < 0;
-      metadadosFaixas(p, fim, &s);
-      metadadosFiltro(p, fim, nomeFonte, s.descricao, titulo, &s);
+      metadadosFaixas(&o, &s);
+      metadadosFiltro(&o, nomeFonte, s.descricao, titulo, &s);
       // behaviorHints.bingeGroup — ANCORADO NO OBJETO, e nao procurado solto.
-      //
-      // Duas coisas separadas, e as duas custam uma linha:
-      //
-      // 1. `bh < fim` E O QUE IMPORTA DE VERDADE. strstr varre ate o fim do
-      //    documento, nao ate o fim DESTE stream: sem a guarda, uma fonte que
-      //    nao manda behaviorHints herdaria o bingeGroup da fonte SEGUINTE do
-      //    array — e herdaria calada, com o sintoma sendo o app lembrar da
-      //    fonte errada no episodio seguinte. Mesma guarda que o
-      //    "clientResolve" logo acima ja usa, e pelo mesmo motivo.
-      // 2. js_texto_raiz_em le so as chaves de PROFUNDIDADE 1 de
-      //    behaviorHints. behaviorHints tem objeto dentro dele
-      //    (proxyHeaders.request/response, com nomes de cabecalho que o addon
-      //    escolhe), e a regra da casa para chave aninhada de Stremio esta em
-      //    js.h: procurar solto pega a primeira ocorrencia, que nem sempre e a
-      //    que se quer. Nas respostas que deu para inspecionar aqui o js_texto
-      //    solto daria o mesmo resultado; ancorar e seguro de graca.
-      { const char *bh = objetoRaiz(p, fim, "behaviorHints");
-        if (bh) {
-          js_texto_raiz_em(bh, fim, "bingeGroup", s.bingeGroup, sizeof s.bingeGroup);
-          js_texto_raiz_em(bh, fim, "videoHash", s.videoHash, sizeof s.videoHash);
-          lerProxyHeaders(bh, fim, s.cabecalhos, sizeof s.cabecalhos);
-        } }
+      if (o.bh.ini) {
+        js_texto_raiz_em(o.bh.ini, o.bh.fim, "bingeGroup", s.bingeGroup, sizeof s.bingeGroup);
+        js_texto_raiz_em(o.bh.ini, o.bh.fim, "videoHash", s.videoHash, sizeof s.videoHash);
+        lerProxyHeaders(o.bh.ini, o.bh.fim, s.cabecalhos, sizeof s.cabecalhos);
+      }
       // Preserve both sibling fields, as official Nuvio does. Title often
       // carries the provider/release while description carries size/language.
       if (titulo[0] && strcmp(titulo, s.descricao)) {
@@ -1183,7 +1177,7 @@ int stream_extrair(const char *json, const char *provedor, Stream **saida) {
       if (s.infoHash[0] && !s.url[0] && cache < 0) s.foraCache = 1;
       if (s.foraCache) s.emCache = 0;
       if (s.infoHash[0]) s.temSemeadores = lerSemeadores(texto, &s.semeadores);
-      s.tamanhoBytes = bytesExatos(p, fim);
+      s.tamanhoBytes = bytesExatos(o.bh);
       double bytes = js_num(p, fim, "videoSize", 0);
       if (s.tamanhoBytes) s.tamanhoMB = tamanhoMB((double)s.tamanhoBytes / 1048576.0);
       else if (bytes > 0) s.tamanhoMB = tamanhoMB(bytes / (1024.0 * 1024.0));
