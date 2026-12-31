@@ -13,5 +13,7 @@ int  homevazio_ativo(int fileiras);
 void homevazio_desenhar(float alfa);
 // OK no botao "Sincronizar addons". 1 se consumiu a tecla.
 int  homevazio_evento(const SDL_Event *e);
+// Build sem conta (semconta.h): o botao abre a tela de Addons. Lido e zerado.
+int  homevazio_pediu_addons(void);
 
 #endif

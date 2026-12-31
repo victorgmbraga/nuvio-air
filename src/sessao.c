@@ -5,6 +5,7 @@
 #include "js.h"
 #include "jsw.h"
 #include "perfisessao.h"
+#include "semconta.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -462,7 +463,7 @@ static char *pedir(int tabela, const char *a1, const char *a2, int *status) {
   char tok[TOKMAX];
   char *resp;
   int st = 0, precisa, temR;
-  if (!nuvem_pronta()) { if (status) *status = 0; return NULL; }
+  if (NV_LOCAL || !nuvem_pronta()) { if (status) *status = 0; return NULL; }
   // Token vencido e servidor sem responder a renovacao: nem tenta a RPC (ela
   // voltaria 401 e pediria outra renovacao). O status e o da renovacao, para
   // quem chamou saber que a falha e do servidor e usar a copia (sync.c).
@@ -749,6 +750,7 @@ static void *fioEmail(void *u) {
 static void soltar(void *(*rotina)(void *));
 
 void sessao_login_email(const char *email, const char *senha) {
+  if (NV_LOCAL) return;
   if (!nuvem_pronta()) {
     snprintf(erroEmail, sizeof erroEmail, "%s", i18n("Este pacote foi montado sem servidor."));
     return;
@@ -782,8 +784,14 @@ static void soltar(void *(*rotina)(void *)) {
 }
 
 void sessao_iniciar(void) {
-  char *buf = dados_ler(ARQ_SESSAO);
-  char *l1, *l2, *l3;
+  char *buf, *l1, *l2, *l3;
+  if (NV_LOCAL) {
+    snprintf(sub, sizeof sub, "%s", NV_LOCAL_USUARIO);
+    estado = SES_LOGADO;
+    printf("[sessao] build sem conta: tudo fica nesta TV\n");
+    return;
+  }
+  buf = dados_ler(ARQ_SESSAO);
   if (!buf) return;
   l1 = buf;
   l2 = strchr(l1, '\n');
@@ -819,6 +827,7 @@ SesEstado   sessao_estado(void)   { return estado; }
 // causa de um erro que nao tocou na sessao dela.
 int sessao_logada(void) {
   int r;
+  if (NV_LOCAL) return 1;
   pthread_mutex_lock(&tokTrava);
   r = acesso[0] != 0 && !anonima;
   pthread_mutex_unlock(&tokTrava);
@@ -830,7 +839,7 @@ const char *sessao_erro(void)     { return erro; }
 // Ponteiro sem trava, de proposito (~30 chamadores): `sub` so muda quando a
 // CONTA muda (login/saida, no laco principal); a renovacao do mesmo usuario nao
 // reescreve o texto (ver lerJwt).
-const char *sessao_usuario(void)  { return sub; }
+const char *sessao_usuario(void)  { return NV_LOCAL ? NV_LOCAL_USUARIO : sub; }
 // "" para sessao anonima de proposito — ver a nota em sessao.h.
 // Quem chama e um fio de trabalho (recomenda, avisos, atividade) e pode estar
 // na rede: a renovacao roda AQUI, no fio de quem pediu, sem tokTrava presa.
@@ -839,6 +848,7 @@ int sessao_token_copiar(char *dst, size_t n) {
   int tem, precisa, st = 0;
   if (!dst || !n) return 0;
   dst[0] = 0;
+  if (NV_LOCAL) return 0;
   pthread_mutex_lock(&tokTrava);
   precisa = acesso[0] != 0 && !anonima && vencidoEm(60);
   pthread_mutex_unlock(&tokTrava);
@@ -865,7 +875,7 @@ int sessao_identidade_local_copiar(char *usuario, size_t nUsuario, char *jwt, si
 
 void sessao_token_recusado(const char *tok) {
   int st = 0;
-  if (!tok || !*tok) return;
+  if (NV_LOCAL || !tok || !*tok) return;
   pthread_mutex_lock(&tokTrava);
   if (!strcmp(tok, acesso)) invalidarPerfil();
   pthread_mutex_unlock(&tokTrava);
@@ -873,6 +883,7 @@ void sessao_token_recusado(const char *tok) {
 }
 
 void sessao_login_comecar(void) {
+  if (NV_LOCAL) return;
   if (!nuvem_pronta()) {
     snprintf(erro, sizeof erro, "app sem configuracao de servidor");
     estado = SES_ERRO;
@@ -932,6 +943,7 @@ void sessao_cancelar(void) {
 }
 
 void sessao_sair(void) {
+  if (NV_LOCAL) return;   // nao ha de onde sair; o login prenderia a pessoa la
   pthread_mutex_lock(&tokTrava);
   limpar();
   dados_apagar(ARQ_SESSAO);

@@ -40,6 +40,7 @@
 // `pendPronto` e o fio de desenho copia para os vetores publicados. Leitores
 // nunca tocam no staging — mesma disciplina do epg.c.
 #include "horafmt.h"
+#include "semconta.h"
 #include "guia.h"
 #include "idcanal.h"
 #include "registro.h"
@@ -2582,6 +2583,7 @@ static void iniciarCarga(void) {
 // troca nada (a lista nao existe ainda), o seguinte ja troca.
 static int perfilPrefs = -999;
 void guia_carregar(void) {
+  if (NV_SEM_TV) return;   // semconta.h: sem lista, sem EPG, sem rede
   if (perfilPrefs != perfis_ativo()) {
     perfilPrefs = perfis_ativo();
     ltv_pref_carregar(perfilPrefs);
@@ -3001,6 +3003,7 @@ static void dicaTalvez(void) {
 }
 
 void guia_abrir(void) {
+  if (NV_SEM_TV) { querSair = 1; return; }
 #ifdef NV_TOUCH_UI
   toqueLimpar();
   rolVazio = 0.0f;
@@ -3019,6 +3022,7 @@ void guia_abrir(void) {
 // preview (player_minimizar_para_guia ou player_mini_no_guia); aqui o guia so
 // fica sabendo quem esta tocando, foca a linha dele e para de seguir o foco.
 void guia_adotar_canal(const char *id) {
+  if (NV_SEM_TV) return;
   if (!id || !id[0]) return;
   snprintf(previewId, sizeof previewId, "%s", id);
   previewPreso = 1; pedPreview = 0; pedPararPreview = 0;
@@ -3044,6 +3048,7 @@ void guia_preview_rect(float *x, float *y, float *w, float *h) {
 #define G_B_OCIOSO_MS 6000u
 static Uint32 bandaUlt;
 void guia_overlay_abrir(void) {
+  if (NV_SEM_TV) return;
 #ifdef NV_TOUCH_UI
   toqueLimpar();
 #endif
@@ -4817,6 +4822,7 @@ static void drenarCarga(void) {
 }
 
 void guia_atualizar(float dt, Uint32 agora) {
+  if (NV_SEM_TV) return;
 #ifdef NV_TOUCH_UI
   if (!telefoneui_ativo()) toqueLimpar();
 #endif
@@ -7799,6 +7805,7 @@ void guia_desenhar(Uint32 agora) {
 // tela e a rede atras (G_BAIXANDO) tambem nao. O cache e o mesmo que o guia
 // mostra NA HORA ao abrir (cacheLer); ler aqui nao dispara carga nem EPG.
 void guia_preparar_busca(void) {
+  if (NV_SEM_TV) return;
   if (!favLido) favLer();   // como guia_carregar: empacotar monta os favoritos
   if (!cacheLido) { cacheLido = 1; if (estado == G_PARADO && nCanais == 0) cacheLer(); }
 }

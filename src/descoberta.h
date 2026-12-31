@@ -133,6 +133,9 @@ void desc_tmdb(const char *dirArte);
 // campo `api_key`. Enquanto a chave sair do arquivo, ela vai dentro do .ipk e
 // e a chave de quem montou o pacote — cota dele, para todo mundo que instalar.
 void desc_tmdb_definir(const char *chave);
+// Build sem conta (semconta.h): a chave digitada nesta TV, gravada. "" apaga; 0 se
+// nao for uma chave v3.
+int  desc_tmdb_local(const char *chave);
 // Keywords anexadas ao detalhe do TMDB: 179430/179431 sinalizam cena extra.
 int desc_tmdb_pos_creditos(const char *json);
 // "pt-BR" ou "en-US", conforme o idioma da interface: sinopse, biografia e nome

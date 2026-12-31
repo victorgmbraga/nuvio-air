@@ -46,6 +46,7 @@ static const char *pfNome(int idx) {
 }
 static int pfEhAdmin(void) { return perfis_ativo() == perfis_principal(); }
 static int pfTravado(void) {
+  if (NV_UM_PERFIL) return 0;   // semconta.h: sem perfil infantil nem PIN
   return perfil_ajustes_travados(perfis_ativo()) && pfDesbloq != perfis_ativo();
 }
 // 0 sem trava, 1 infantil, 2 infantil com ajustes travados (rotulo da lista).
@@ -346,6 +347,7 @@ static void pfEvento(SDL_Keycode k) {
 
 // O rotulo do chip do alto do indice: "Perfil: <nome>", ou "Editando: <nome>".
 static void pfRotuloChip(char *dst, size_t n) {
+  if (NV_UM_PERFIL) { snprintf(dst, n, "%s", i18n("Restaurar padrão")); return; }   // semconta.h
   int ed = ajustes_edicao_perfil();
   const char *nome = pfNome(ed ? ed : perfis_ativo());
   if (!nome[0]) nome = i18n("Perfil");

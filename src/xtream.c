@@ -1,4 +1,5 @@
 #include "xtream.h"
+#include "semconta.h"
 #include "iptvid.h"
 int ajustes_livetv_formato(void);  // ajustes.h puxa SDL; o teste do xtream nao
 #include "rede.h"
@@ -127,6 +128,7 @@ static void carregarTravado(void) {
 }
 
 void xtream_carregar(void) {
+  if (NV_SEM_TV) return;   // semconta.h: nem a credencial e lida
   pthread_mutex_lock(&trava);
   carregarTravado();
   pthread_mutex_unlock(&trava);

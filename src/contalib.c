@@ -2,6 +2,7 @@
 #define NV_DUBLE_SESSAO
 #define NV_DUBLE_CONTAPEND
 #include "perfisessao.h"
+#include "semconta.h"
 #include "vistoep.h"
 #include <time.h>
 #include "catalogo.h"
@@ -24,6 +25,7 @@ __attribute__((weak)) void salvos_remover_remoto(const char *id) { (void)id; }
 // Nao esta em catalogo.h — ctxmenu.c e trakt.c ja a declaram assim. Repetir a
 // declaracao em vez de mexer no cabecalho mantem a mudanca dentro dos arquivos
 // deste conserto; o lugar certo dela e catalogo.h, e isso esta no relatorio.
+extern int contapend_vistos_locais(ContaVisto **saida);   // so com NV_LOCAL
 extern void cat_historico_definir_id(const char *imdb, const char *tipo, int visto);
 
 static int (*listaOculta)(const char *id, long long ms);
@@ -627,6 +629,13 @@ int contalib_sementes_de(const ContaVisto *v, int n, ContaSemente *saida, int ma
 
 int contalib_sementes_a_seguir(ContaSemente *saida, int max, int doMaisAlto) {
   int n;
+  if (NV_LOCAL) {   // o jornal desta TV e a fonte inteira, e nunca envelhece
+    ContaVisto *v;
+    n = contapend_vistos_locais(&v);
+    n = contalib_sementes_de(v, n, saida, max, doMaisAlto);
+    free(v);
+    return n;
+  }
   pthread_mutex_lock(&vistosTrava);
   // -1: vistos nunca puxados nesta sessao, ou o ultimo pull bom e velho. "Sem
   // semente" (0) e "nao sei" (-1) sao coisas diferentes: com outra fonte

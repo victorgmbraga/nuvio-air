@@ -12,6 +12,9 @@
 #include "sessao.h"
 #include "fontefalha.h"
 #include "streams.h"
+#include "semconta.h"
+#include "teclado.h"
+#include "registro.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -29,9 +32,13 @@ static int   foco, sair, pediuRelogio, aoVivo;
 static int   mexeu;
 static float scrollY;
 static float animFoco[128];
+static int   armado = -1;          // addon a espera do "OK de novo para remover"
+static int   sondas;               // tentativas de manifesto que restam nesta visita
+static Uint32 proximaSonda;
 
 void addonsui_abrir(void) {
   aoVivo = 0; foco = 0; sair = 0; pediuRelogio = 0; mexeu = 0; scrollY = 0.0f;
+  armado = -1; sondas = 0;
   // Sonda aqui e nao no arranque: sao N viagens de rede, e elas so interessam
   // a quem abriu esta tela. Quem ja respondeu nao e consultado de novo.
   addons_sondar_manifestos();
@@ -72,6 +79,73 @@ static void sincronizar(void) {
   sync_manual_addons();
 }
 
+// ---- build sem conta (semconta.h): a lista e editada aqui ------------------
+int addonsui_armado(void) { return armado; }
+
+void addonsui_adicionar(void) {
+  aoVivo = 0; armado = -1; foco = addons_n();
+  teclado_contexto("Addons");
+  teclado_abrir_com("Adicionar por URL…", NV_LOCAL_TXT_NOVO, TECLADO_LONGO,
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+                    ":/.-_?=&%#+~@!,;|$*()'[]{}\" ", NULL);
+}
+
+// 1 entrou, 0 ja estava (ou nao coube), -1 nao e um endereco. Aceita o que se
+// copia de um site de addon: stremio://, sem esquema, ou a pagina /configure.
+static int adicionarUm(const char *t) {
+  char url[TECLADO_LONGO + 32], host[64];
+  const char *h, *esquema = "";
+  size_t n;
+  if (!strncmp(t, "stremio://", 10)) { t += 10; esquema = "https://"; }
+  else if (strncmp(t, "http://", 7) && strncmp(t, "https://", 8)) {
+    if (strstr(t, "://")) return -1;
+    esquema = "https://";
+  }
+  snprintf(url, sizeof url, "%s%s", esquema, t);
+  n = strlen(url);
+  if (n > 10 && !strcmp(url + n - 10, "/configure")) snprintf(url + n - 10, 16, "/manifest.json");
+  h = strstr(url, "://") + 3;
+  snprintf(host, sizeof host, "%.*s", (int)strcspn(h, "/?"), h);
+  if (!strchr(host, '.') && !strchr(host, ':')) return -1;
+  return addons_adicionar(host, url) ? 1 : 0;
+}
+
+static void adicionarTexto(const char *txt) {
+  char um[TECLADO_LONGO + 1];
+  int novos = 0, repetidos = 0;
+  for (; *txt; ) {
+    size_t k = strcspn(txt, " \t\r\n");
+    if (k && k < sizeof um) {
+      int r;
+      memcpy(um, txt, k); um[k] = 0;
+      r = adicionarUm(um);
+      if (r > 0) novos++; else if (!r) repetidos++;
+    }
+    txt += k;
+    txt += strspn(txt, " \t\r\n");
+  }
+  if (novos) {
+    foco = addons_n() - 1; mexeu = 1;
+    sondas = 6; proximaSonda = 0;
+    registro_aviso_legal();
+  } else
+    ilha_avisar("addon-novo", ILHA_INFO, "aj_puzzle",
+                i18n(repetidos ? "já está na lista" : "o endereço precisa começar com http"), 4000u, 0);
+}
+
+static void localAtualizar(float dt, Uint32 agora) {
+  int i, n = addons_n();
+  if (teclado_aberto()) teclado_atualizar(dt, agora);
+  if (teclado_resultado() == TECLADO_PRONTO) { adicionarTexto(teclado_texto()); n = addons_n(); }
+  // O recem-chegado so tem nome e capacidades depois do manifesto; a sonda que
+  // estava no ar nao o conhecia, entao se pede de novo ate ela responder.
+  if (sondas <= 0 || SDL_TICKS_PASSED(proximaSonda, agora + 1)) return;
+  for (i = 0; i < n && addons_sondado(i); i++) {}
+  if (i == n) { sondas = 0; return; }
+  sondas--; proximaSonda = agora + 2500;
+  addons_sondar_manifestos();
+}
+
 int addonsui_ao_vivo(void) { return aoVivo; }
 int addonsui_addon_ao_vivo(int i) {
   char chave[FONTEFALHA_CHAVE];
@@ -90,10 +164,23 @@ static void alternarAoVivo(int i) {
 }
 void addonsui_evento(const SDL_Event *e) {
   int n = addons_n();
-  int ultimo = aoVivo ? (n > 0 ? n - 1 : 0) : n + 1;
+  int ultimo = aoVivo ? (n > 0 ? n - 1 : 0) : NV_SEM_TV ? n : n + 1;
   if (foco > ultimo) foco = ultimo;
   pediuRelogio = 0;
+  if (NV_LOCAL && teclado_aberto()) { teclado_evento(e); return; }
   if (e->type != SDL_KEYDOWN) return;
+  if (NV_LOCAL) {
+    SDL_Keycode k = e->key.keysym.sym;
+    int era = armado, ok = k == SDLK_RETURN || k == SDLK_KP_ENTER;
+    armado = -1;
+    if (k == SDLK_RIGHT) { if (!aoVivo && foco < n && era != foco) armado = foco; return; }
+    if (era >= 0 && !ok && k != SDLK_UP && k != SDLK_DOWN) return;   // Voltar so desarma
+    if (era >= 0 && ok) {
+      if (era == foco && addons_remover(foco)) { mexeu = 1; if (foco > 0 && foco >= addons_n()) foco--; }
+      return;
+    }
+    if (ok && !aoVivo && foco == n) { addonsui_adicionar(); return; }
+  }
   switch (e->key.keysym.sym) {
     case SDLK_UP:     if (foco > 0) foco--; else pediuRelogio = 1; break;
     case SDLK_DOWN:   if (foco < ultimo) foco++; break;
@@ -115,16 +202,17 @@ void addonsui_evento(const SDL_Event *e) {
 // setas). O desenho mora em ajustes_ux_ilha.inc (ajSubLista).
 void addonsui_ponteiro(int i, int b) {
   (void)b;
-  int n = addons_n(), ultimo = aoVivo ? n - 1 : n + 1;
+  int n = addons_n(), ultimo = aoVivo ? n - 1 : NV_SEM_TV ? n : n + 1;
+  if (NV_LOCAL && teclado_aberto()) return;
   if (sair || i < 0 || i > ultimo || i == foco) return;
-  foco = i;
+  foco = i; armado = -1;
 }
 int addonsui_foco(void) { return foco; }
 
 void addonsui_atualizar(float dt, Uint32 agora) {
   int i, n = addons_n();
   float alvo;
-  (void)agora;
+  if (NV_LOCAL) { localAtualizar(dt, agora); n = addons_n(); }
   for (i = 0; i < n && i < 128; i++)
     animFoco[i] = anim_mola(animFoco[i], i == foco ? 1.0f : 0.0f, dt, NV_MOLA_FOCO);
   // Rolagem que mantem a linha focada dentro da area util, como em Ajustes.
@@ -158,8 +246,8 @@ static const char *capacidades(int i) {
 // A TELA DE ADDONS NO GLASS UI (mockup de Ajustes, quadro "addons"): o mesmo
 // arranjo de ilhas de Ajustes, desenhado por ajustes.c (que tem as pecas).
 void addonsui_desenhar(Uint32 agora) {
-  (void)agora;
   ajustes_desenhar_addons(foco);
+  if (NV_LOCAL && teclado_aberto()) teclado_desenhar(agora);
 }
 
 #ifdef AJUSTES_TESTE

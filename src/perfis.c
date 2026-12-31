@@ -1,5 +1,6 @@
 void servidores_perfil_trocou(void);   // servidores.c: cancel in-flight work, load this profile
 #include "perfis.h"
+#include "semconta.h"
 #include "sessao.h"
 #include "nuvem.h"
 #include "dados.h"
@@ -451,7 +452,7 @@ const ContaPerfil *perfis_item_ativo(void) {
   return NULL;
 }
 const char   *perfis_dono(void)      { return dono; }
-int           perfis_ativo(void)     { int p = atomic_load_explicit(&ativo, memory_order_acquire); return p > 0 ? p : 1; }
+int           perfis_ativo(void)     { if (NV_UM_PERFIL) return 1; int p = atomic_load_explicit(&ativo, memory_order_acquire); return p > 0 ? p : 1; }
 int           perfis_principal(void) {
   int i;
   for (i = 0; i < n; i++) if (lista[i].primario) return lista[i].indice;
@@ -480,7 +481,7 @@ int perfis_ativo_addons(void) {
 }
 
 void perfis_carregar_ativo(void) {
-  char *b = dados_ler(ARQ_ATIVO);
+  char *b = NV_UM_PERFIL ? NULL : dados_ler(ARQ_ATIVO);   // semconta.h: sempre o 1
   if (b) {
     int v = atoi(b);
     // `gravado`, e NAO `escolhido`: ler o arquivo prova que alguem escolheu
@@ -506,7 +507,7 @@ void plugins_perfil_mudou(void);
 
 void perfis_definir_ativo(int indice) {
   char linha[32];
-  if (indice <= 0) return;
+  if (indice <= 0 || (NV_UM_PERFIL && indice != 1)) return;
   if (sessaoAntes) sessaoAntes();
   pthread_once(&sessaoUmaVez, sessaoTravaIniciar);
   pthread_mutex_lock(&sessaoTrava);

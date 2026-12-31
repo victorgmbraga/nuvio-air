@@ -28,6 +28,7 @@
 //   6. afiliada regional pelo primeiro token.
 // O que sobra sem casamento simplesmente nao tem grade real.
 #include "epg.h"
+#include "semconta.h"
 #include "perfisessao.h"
 #include "iptvid.h"
 #include <stdatomic.h>
@@ -1217,6 +1218,7 @@ fim:
 }
 // --- API ---------------------------------------------------------------------------
 void epg_iniciar(void) {
+  if (NV_SEM_TV) return;   // semconta.h: nenhuma grade e baixada
   pthread_t t;
   if (fioVivo) {
     if (!cargaAtual()) reiniciarPend = 1;
@@ -1239,6 +1241,7 @@ void epg_iniciar(void) {
 int epg_estado(void) { return estado; }
 
 void epg_passo(void) {
+  if (NV_SEM_TV) return;
   if (atomic_load_explicit(&pendPronto, memory_order_acquire)) {
     pthread_mutex_lock(&trava);
     if (!cargaAtual()) {

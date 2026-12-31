@@ -2,7 +2,24 @@ static int aj2GrupoDe(int s);   // ajustes_ux_v2.inc: o grupo (coluna da grade) 
 static void guiaIrCapitulo(const char *icone);   // ajustes_ux_guia.inc
 // #339: AJ2_T_LAYOUT e o segmentado "Painel | Lista" no fim da fileira das pilulas.
 enum { AJ2_T_BUSCA = 0, AJ2_T_AV, AJ2_T_PERFIL, AJ2_T_DIF, AJ2_T_LAYOUT, AJ2_T_TOUR, AJ2_T_RESOLVER, AJ2_T_N };
-static int aj2TopoVisivel(int t) { return t >= 0 && t < AJ2_T_N && (t != AJ2_T_LAYOUT || ajLayoutSelecionavel()); }
+static int aj2TopoVisivel(int t) {
+  return t >= 0 && t < (NV_SEM_GUIA ? AJ2_T_TOUR : AJ2_T_N) && (t != AJ2_T_LAYOUT || ajLayoutSelecionavel());
+}
+// SEM OS CARTOES DO GUIA (NV_SEM_GUIA, semconta.h) as pilulas e as categorias sao
+// vizinhas: Baixo desce na coluna que esta embaixo da pilula, Cima sobe na pilula
+// mais perto do meio da coluna (na primeira, "Buscar", como sempre foi).
+static GfxRect aj2TopoR(int t);
+static GfxRect aj2GradeCartao(int s);
+static float aj2Afasta(int t, int s) {
+  GfxRect p = aj2TopoR(t), c = aj2GradeCartao(s);
+  return fabsf(p.x + p.w * 0.5f - c.x - c.w * 0.5f);
+}
+static int aj2PilulaSobre(int s) {
+  int t, m = AJ2_T_BUSCA;
+  if (aj2GrupoDe(s) == 0) return m;
+  for (t = AJ2_T_AV; t < AJ2_T_TOUR; t++) if (aj2TopoVisivel(t) && aj2Afasta(t, s) < aj2Afasta(m, s)) m = t;
+  return m;
+}
 static int ajEmLinha(int op);
 static int ajPaleta(int op) { return op == AJ_TEMA || op == AJ_FUNDO_DIN_COR; }
 static int ajReguaMover(int op, int v, int dx, int dy);
@@ -457,6 +474,11 @@ static int uxEvento(SDL_Keycode k) {
         uxTopo = t == AJ2_T_RESOLVER ? AJ2_T_TOUR : t - 1;
       } else if (k == SDLK_RIGHT) {
         if (t < (ajLayoutSelecionavel() ? AJ2_T_LAYOUT : AJ2_T_DIF) || t == AJ2_T_TOUR) uxTopo = t + 1;
+      } else if (k == SDLK_DOWN && NV_SEM_GUIA) {
+        int g, dest = 0;
+        if (!ajustes_layout_lista() && !ajRetrato())
+          for (g = 1; g < 3; g++) if (ini[g] < nSecoes && aj2Afasta(t, ini[g]) < aj2Afasta(t, dest)) dest = ini[g];
+        uxVeioBusca = 0; focarSecao(dest); uxIndice = dest + 2;
       } else if (k == SDLK_DOWN) {
         if (t <= AJ2_T_AV) uxTopo = AJ2_T_TOUR;
         else if (t == AJ2_T_PERFIL || t == AJ2_T_DIF || t == AJ2_T_LAYOUT) uxTopo = AJ2_T_RESOLVER;
@@ -481,7 +503,7 @@ static int uxEvento(SDL_Keycode k) {
       if (ajustes_layout_lista() || ajRetrato()) {
         if (k == SDLK_UP) {
           if (sec > 0) dest = sec - 1;
-          else { uxTopo = AJ2_T_TOUR; uxVeioBusca = 0; return 1; }
+          else { uxTopo = NV_SEM_GUIA ? AJ2_T_BUSCA : AJ2_T_TOUR; uxVeioBusca = 0; return 1; }
         }
         if (k == SDLK_DOWN && sec + 1 < nSecoes) dest = sec + 1;
         if (k == SDLK_LEFT) { sair = 1; return 1; }
@@ -490,7 +512,7 @@ static int uxEvento(SDL_Keycode k) {
       }
       if (k == SDLK_UP) {
         if (lin > 0) dest = sec - 1;
-        else { uxTopo = g == 2 ? AJ2_T_RESOLVER : AJ2_T_TOUR; uxVeioBusca = 0; return 1; }
+        else { uxTopo = NV_SEM_GUIA ? aj2PilulaSobre(sec) : g == 2 ? AJ2_T_RESOLVER : AJ2_T_TOUR; uxVeioBusca = 0; return 1; }
       }
       if (k == SDLK_DOWN && sec + 1 < ini[g + 1]) dest = sec + 1;
       if (k == SDLK_LEFT && g == 0) { sair = 1; return 1; }

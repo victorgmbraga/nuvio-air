@@ -353,3 +353,6 @@
   0, /* gradient smoothing: Automatic */
   0, /* hero logo and information size: Normal */
   0, /* folder hero details: On (V_LIGA 0) */
+#ifdef NV_SEM_CONTA
+  0, /* TMDB key typed on this TV: action */
+#endif

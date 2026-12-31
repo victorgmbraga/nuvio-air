@@ -13,6 +13,7 @@
 // Icones derivados dos SVGs originais do sidebar, com alpha e recortes reais.
 #include "horafmt.h"
 #include "menu.h"
+#include "semconta.h"
 #include "ilha.h"
 #include "iconeapp.h"
 #include "perfis.h"
@@ -224,6 +225,7 @@ static float itensFim(void) {   // base da ultima linha, a partir do topo do pai
 // A altura acompanha o repique da largura (`e` pode passar de 1): a ilha
 // inteira "pula", nao so a largura.
 static float alturaEm(float e) {
+  if (NV_LOCAL) return itensFim() + NV_MENU_PAD;   // sem conta nao ha rodape de perfil
   float m = anim_mistura(NV_MENU_FIO_RAIL, NV_MENU_FIO_ABRE, e < 0.0f ? 0.0f : e);
   return itensFim() + NV_MENU_ITEM_VAO + 2.0f * m + MK(1.0f) + NV_MENU_ITEM_VAO
        + anim_mistura(NV_MENU_AVATAR_RAIL, NV_MENU_RODAPE_H, e < 0.0f ? 0.0f : e) + NV_MENU_PAD;
@@ -304,7 +306,7 @@ static void alvosDasLinhas(const MenuGeo *g, float x, float w) {
     if (!mostra(i)) continue;
     ponteiro_alvo(x, linhaY(g, k++), w, NV_MENU_ITEM_H, ponteiroLinha, NULL, i, 0);
   }
-  ponteiro_alvo(x, g->rodY, w, g->rodH, ponteiroLinha, NULL, MENU_RODAPE, 0);
+  if (!NV_LOCAL) ponteiro_alvo(x, g->rodY, w, g->rodH, ponteiroLinha, NULL, MENU_RODAPE, 0);
 }
 
 // O MATERIAL DA ILHA (CSS .ilha do mockup), o mesmo nas duas formas:
@@ -414,10 +416,11 @@ static void desenhaBarra(float e, float a, int focos, float entrada) {
   }
   // O fio do rodape: na rail um traco de 40 centrado no icone (a 10 %);
   // aberto vai de 14 a 14 da pilula da linha (a 8 %).
-  { float fw = anim_mistura(MK(40.0f), g.w - 2.0f * (NV_MENU_PAD + MK(14.0f)), ec);
+  if (!NV_LOCAL) {
+    float fw = anim_mistura(MK(40.0f), g.w - 2.0f * (NV_MENU_PAD + MK(14.0f)), ec);
     float fx = anim_mistura(icx - MK(20.0f), g.x + NV_MENU_PAD + MK(14.0f), ec);
     gfx_cor((GfxRect){ fx, g.fioY, fw, MK(1.0f) }, 0, 1, 1, 1, anim_mistura(.10f, .08f, ec) * a); }
-  desenhaRodape(&g, e, a, focos ? animFoco[MENU_RODAPE] : 0.0f, aRot);
+  if (!NV_LOCAL) desenhaRodape(&g, e, a, focos ? animFoco[MENU_RODAPE] : 0.0f, aRot);
   gfx_sem_recorte();
 }
 
@@ -556,7 +559,7 @@ void menu_evento(const SDL_Event *e) {
   if (k == SDLK_DOWN) {
     int j = linha + 1;
     while (j < MENU_N && !mostra(j)) j++;
-    if (j < NV_MENU_FOCOS) linha = j;
+    if (j < NV_MENU_FOCOS - NV_LOCAL) linha = j;
   } else if (k == SDLK_UP) {
     int j = linha - 1;
     while (j >= 0 && !mostra(j)) j--;
@@ -650,7 +653,7 @@ static void corAvatar(const char *hex, float *r, float *g, float *b) {
 // bytes, e cortar no primeiro desenha lixo.
 static void inicialDe(const char *nome, char *dst, size_t tam) {
   if (tam < 3) { if (tam) dst[0] = 0; return; }
-  dst[0] = (nome && nome[0]) ? nome[0] : '?';
+  dst[0] = (nome && nome[0]) ? nome[0] : NV_LOCAL ? 'N' : '?';
   dst[1] = 0;
   if (nome && (unsigned char)nome[0] >= 0xC0 && nome[1]) { dst[1] = nome[1]; dst[2] = 0; }
 }
@@ -942,7 +945,7 @@ static int tvPastaDoFoco(int foco) {
 static int tvOrdem(int *lista) {
   const int *v;
   int n = 0, i, np = tvPastas(&v);
-  lista[n++] = MENU_RODAPE;
+  if (!NV_LOCAL) lista[n++] = MENU_RODAPE;
   for (i = 0; i < MENU_N; i++) if (mostra(TV_ORDEM[i])) lista[n++] = TV_ORDEM[i];
   for (i = 0; i < np; i++) lista[n++] = MENU_ST0 + i;
   return n;
@@ -1046,7 +1049,7 @@ static void tvAtualizar(float dt) {
     float y0 = (linha >= 0 && linha < NV_MENU_FOCOS_TV) ? ys[linha] : 0.0f;
     float h0 = linha == MENU_RODAPE ? TV_CAB_H : TV_LINHA_H, folga = TV_LINHA_H * 0.5f;
     if (y0 >= 0.0f) {
-      if (y0 - folga < alvoR) alvoR = y0 - folga;
+      if (y0 - folga < alvoR) alvoR = NV_LOCAL && y0 <= TV_CAB_H ? 0.0f : y0 - folga;
       if (y0 + h0 + folga > alvoR + vis) alvoR = y0 + h0 + folga - vis;
     }
     if (alvoR > total - vis) alvoR = total - vis;
@@ -1329,11 +1332,11 @@ static void tvDesenhar(void) {
       tvAvatar(av, ac);
       tvRelogio(hora, sizeof hora);
       rel = txt_linha(TXT_DET_META2, hora, cRel, cRel, cRel, 255);
-      nome = txt_linha_corta(TXT_PG_RELOGIO, p ? p->nome : "Sua conta", c, c, c, 255,
+      nome = txt_linha_corta(TXT_PG_RELOGIO, p ? p->nome : NV_LOCAL ? NV_LOCAL_TXT_MARCA : "Sua conta", c, c, c, 255,
                              Q.x + Q.w - 24.0f - rel.w - 16.0f - (Q.x + TV_PAD_X + TV_ROT_X));
       txt_desenhar_alpha(nome, Q.x + TV_PAD_X + TV_ROT_X, cyCab - nome.h * 0.5f, ac);
       txt_desenhar_alpha(rel, Q.x + Q.w - 24.0f - rel.w, cyCab - rel.h * 0.5f, ac);
-      if (aberto && ponteiro_ativo() && cyCab - TV_PILULA_H * 0.5f >= Q.y - 1.0f)
+      if (!NV_LOCAL && aberto && ponteiro_ativo() && cyCab - TV_PILULA_H * 0.5f >= Q.y - 1.0f)
         ponteiro_alvo(Q.x, cyCab - TV_PILULA_H * 0.5f, Q.w, TV_PILULA_H, ponteiroLinha, NULL, MENU_RODAPE, 0); }
 
     // Rotulo da secao de Streaming, mais marcante (dono, 14/10): um corpo
@@ -1462,8 +1465,8 @@ static int topoIndice(const int *ordem, int n, int id) {
 // ESQUERDA/DIREITA: o circulo do perfil e o primeiro da fila, a pilula vem depois.
 static void topoMover(int dir) {
   int ordem[NV_MENU_FOCOS + 1], n = 0, k, p = 0;
-  ordem[n++] = MENU_RODAPE;
-  n += topoLista(ordem + 1);
+  if (!NV_LOCAL) ordem[n++] = MENU_RODAPE;
+  n += topoLista(ordem + n);
   for (k = 0; k < n; k++) if (ordem[k] == linha) p = k;
   p += dir;
   if (p >= 0 && p < n) linha = ordem[p];
@@ -1609,13 +1612,13 @@ static void topoDesenhar(void) {
     ponteiro_alvo(g.x, g.y, g.w, g.h, NULL, NULL, 0, 0);
   }
   desenhaMaterial(&g, a);
-  desenhaMaterial(&gAv, a);
+  if (!NV_LOCAL) desenhaMaterial(&gAv, a);
   // O perfil: o avatar e do tamanho de uma pilula, dentro do seu circulo de
   // trilha (CHIP_D = TAB_PILL_H); em foco ganha o aro claro.
   fAv = focos ? animFoco[MENU_RODAPE] : 0.0f;
-  tvAvatar((GfxRect){ gAv.x + TOPO_TRILHA, gAv.y + TOPO_TRILHA, TOPO_PILULA_H, TOPO_PILULA_H }, a);
+  if (!NV_LOCAL) tvAvatar((GfxRect){ gAv.x + TOPO_TRILHA, gAv.y + TOPO_TRILHA, TOPO_PILULA_H, TOPO_PILULA_H }, a);
   if (fAv > 0.01f) gfx_vidro_borda((GfxRect){ gAv.x, gAv.y, gAv.w, gAv.h }, 0.5f, .75f * fAv * a);
-  if (ponteiro_ativo() && a > 0.5f) ponteiro_alvo(gAv.x, gAv.y, gAv.w, gAv.h, ponteiroLinha, NULL, MENU_RODAPE, 0);
+  if (!NV_LOCAL && ponteiro_ativo() && a > 0.5f) ponteiro_alvo(gAv.x, gAv.y, gAv.w, gAv.h, ponteiroLinha, NULL, MENU_RODAPE, 0);
   gfx_recorte(g.x, g.y, g.w, g.h);
   // As capsulas por BAIXO dos rotulos: selecao, e o foco por cima dela.
   topoCapsula(&topoSel, x0, y, 0, a);

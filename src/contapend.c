@@ -1,6 +1,7 @@
 #include "arteurl.h"
 #include "contapend.h"
 #include "contacache.h"
+#include "semconta.h"
 #define NV_DUBLE_SESSAO
 #include "perfisessao.h"
 #include "visto.h"
@@ -60,6 +61,7 @@ static int nEnt, capEnt, carregado;
 static char usuario[80];
 static long long (*relogio)(void);
 static int semFio;
+static unsigned revisao;
 
 // ---------------------------------------------------------------- base
 
@@ -128,6 +130,7 @@ static void nomeArquivo(char *d, size_t tam) {
 
 // So com a trava.
 static void gravar(void) {
+  __atomic_add_fetch(&revisao, 1, __ATOMIC_RELEASE);
   char arq[128], *buf, *p;
   size_t tam = 64;
   int i;
@@ -328,7 +331,8 @@ int contapend_lista(const char *imdb, const char *tipo, const char *nome,
   char id[24];
   int k = 0, perfil = perfis_ativo();
   idLista(imdb, id, sizeof id);
-  if (!id[0] || perfil < 1 || !sessao_logada()) return 0;
+  // Sem conta a lista ja mora em salvos-p<N>.txt; aqui ficaria pendente para sempre.
+  if (NV_LOCAL || !id[0] || perfil < 1 || !sessao_logada()) return 0;
   pthread_mutex_lock(&trava);
   if (garantir()) {
     k = registrar('L', perfil, id, tipo, 0, 0, salvo ? '+' : '-',
@@ -1080,6 +1084,27 @@ int contapend_aplicar_local(void) {
     printf("[vistoep] jornal da conta: +%d (bloqueados %d; remoto mais novo %d)\n",
            fonte.vistos, fonte.bloqueados, fonte.venceu);
   return k;
+}
+
+unsigned contapend_revisao(void) { return __atomic_load_n(&revisao, __ATOMIC_ACQUIRE); }
+
+int contapend_vistos_locais(ContaVisto **saida) {
+  int i, n = 0, perfil = perfis_ativo();
+  ContaVisto *v = NULL;
+  *saida = NULL;
+  pthread_mutex_lock(&trava);
+  if (garantir() && nEnt && (v = calloc((size_t)nEnt, sizeof *v)) != NULL)
+    for (i = 0; i < nEnt; i++) {
+      if (ents[i].sup != 'V' || ents[i].op != '+' || ents[i].perfil != perfil) continue;
+      snprintf(v[n].id, sizeof v[n].id, "%s", ents[i].id);
+      snprintf(v[n].tipo, sizeof v[n].tipo, "%s", ents[i].tipo);
+      v[n].temporada = ents[i].temp;
+      v[n].episodio = ents[i].ep;
+      v[n++].vistoMs = ents[i].ms;
+    }
+  pthread_mutex_unlock(&trava);
+  *saida = v;
+  return n;
 }
 
 void contapend_podar(long long desdeMs) {

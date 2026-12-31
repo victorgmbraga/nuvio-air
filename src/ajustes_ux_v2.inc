@@ -248,7 +248,11 @@ static void aj2MenuValor(int sec, char *b, size_t n) {
       if (contas) snprintf(b, n, "%s: %d", i18n("Contas de TV ao vivo"), contas);
       else snprintf(b, n, "%s", i18n("Não configurado"));
       return; }
-    case AJS_CONTAS: {   // "Henrique · Trakt"
+    case AJS_CONTAS: if (NV_UM_PERFIL) {   // so os servicos ligados
+      int t = traktauth_estado() == TRA_LIGADO, s = simklauth_estado() == SMK_LIGADO;
+      snprintf(b, n, "%s", t && s ? "Trakt · Simkl" : t ? "Trakt" : s ? "Simkl" : NV_LOCAL_TXT_SEMSRV);
+      return;
+    } else {   // "Henrique · Trakt"
       size_t u = (size_t)snprintf(b, n, "%s", textoLeitura(AJ_PERFIL_ATIVO));
       if (u < n && traktauth_estado() == TRA_LIGADO) u += (size_t)snprintf(b + u, n - u, " · Trakt");
       if (u < n && simklauth_estado() == SMK_LIGADO) snprintf(b + u, n - u, " · Simkl");
@@ -677,7 +681,8 @@ static float aj2GradeColW(void) { return (aj2GradeR().w - 2 * AJ2_G_PAD - 2 * AJ
 static int aj2GradeLinha(int s) { int k = 0; while (s - k > 0 && aj2Grupo(s - k - 1) == aj2Grupo(s)) k++; return k; }
 static float aj2GradeChipY(void) { return aj2GradeR().y + 45.0f; }
 static float aj2GradeDescY(void) { return aj2GradeChipY() + AJ2_G_CHIP + 32.0f + (ajRetrato() ? AJ2_G_CHIP + 20.0f : 0.0f); }
-static float aj2GradeCabY(void) { return aj2GradeDescY() + AJ2_G_DESC + 22.0f; }
+// Sem os cartoes do guia (NV_SEM_GUIA) as categorias sobem para o lugar deles.
+static float aj2GradeCabY(void) { return aj2GradeDescY() + (NV_SEM_GUIA ? -10.0f : AJ2_G_DESC + 22.0f); }
 static float aj2GradeCartaoH(void) {
   GfxRect g = aj2GradeR();
   float util = g.y + g.h - 57.0f - (aj2GradeCabY() + AJ2_G_CAB), h;
@@ -705,7 +710,7 @@ static void aj2TopoTexto(int t, char *b, size_t n, char *det, size_t nd) {
 }
 static const char *aj2TopoIcone(int t) {
   return t == AJ2_T_BUSCA ? "aj_search" : t == AJ2_T_AV ? (lig(AJ_AVANCADAS) ? "aj_eye" : "aj_eye-off")
-       : t == AJ2_T_PERFIL ? "aj_user-round" : t == AJ2_T_DIF ? "aj_rotate-ccw-clock" : t == AJ2_T_TOUR ? "aj_sparkles" : "aj_life-buoy";
+       : t == AJ2_T_PERFIL ? (NV_UM_PERFIL ? "aj_rotate-cw" : "aj_user-round") : t == AJ2_T_DIF ? "aj_rotate-ccw-clock" : t == AJ2_T_TOUR ? "aj_sparkles" : "aj_life-buoy";
 }
 static float aj2LayoutSegW(TxtEstilo e, float ico);
 static float aj2TopoLargura(int t) {
@@ -911,7 +916,7 @@ static void aj2GradeCartaoDesenhar(int s, float f) {
 #define AJ2_L_ICO   56.0f
 static float aj2LRh = AJ2_L_RMAX;
 static int aj2Lista(void) { return ajustes_layout_lista(); }
-static float aj2LTopo(void) { return aj2GradeDescY() + AJ2_G_DESC + 8.0f + (ajRetrato() ? AJ2_G_DESC + 20.0f : 0.0f); }
+static float aj2LTopo(void) { return aj2GradeDescY() + (NV_SEM_GUIA ? -24.0f : AJ2_G_DESC + 8.0f + (ajRetrato() ? AJ2_G_DESC + 20.0f : 0.0f)); }
 static float aj2LBase(void) { GfxRect g = aj2GradeR(); return g.y + g.h - AJ2_L_PE; }
 static float aj2LTextoX(GfxRect r) { return r.x + 22.0f + AJ2_L_ICO + 26.0f; }
 static const char *aj2LDesc(int sec) {
@@ -1049,7 +1054,7 @@ static void aj2DesenharIdxLista(void) {
     if (focoIndice) {
       if (uxTopo == AJ2_T_BUSCA) desc = "Pelo nome ou pelo que quer mudar";
       else if (uxTopo == AJ2_T_AV) desc = ajudaOpcao(AJ_AVANCADAS);
-      else if (uxTopo == AJ2_T_PERFIL) desc = "Perfil em uso nesta TV e o que vale para cada perfil.";
+      else if (uxTopo == AJ2_T_PERFIL) desc = NV_UM_PERFIL ? NV_LOCAL_TXT_REST : "Perfil em uso nesta TV e o que vale para cada perfil.";
       else if (uxTopo == AJ2_T_DIF) desc = "Valores fora da configuração de fábrica";
       else if (uxTopo == AJ2_T_LAYOUT) desc = "Painel tem a prévia ao lado; Lista põe tudo um embaixo do outro.";
       else if (uxTopo == AJ2_T_TOUR) desc = "Funções que pouca gente conhece, com OK para ligar cada uma dali mesmo.";
@@ -1140,7 +1145,7 @@ static void aj2DesenharGrade(float a) {
       const char *desc = NULL;
       if (uxTopo == AJ2_T_BUSCA) desc = "Pelo nome ou pelo que quer mudar";
       else if (uxTopo == AJ2_T_AV) desc = ajudaOpcao(AJ_AVANCADAS);
-      else if (uxTopo == AJ2_T_PERFIL) desc = "Perfil em uso nesta TV e o que vale para cada perfil.";
+      else if (uxTopo == AJ2_T_PERFIL) desc = NV_UM_PERFIL ? NV_LOCAL_TXT_REST : "Perfil em uso nesta TV e o que vale para cada perfil.";
       else if (uxTopo == AJ2_T_DIF) desc = "Valores fora da configuração de fábrica";
       else if (uxTopo == AJ2_T_LAYOUT) desc = "Painel tem a prévia ao lado; Lista põe tudo um embaixo do outro.";
       else if (uxTopo == AJ2_T_TOUR) desc = "Funções que pouca gente conhece, com OK para ligar cada uma dali mesmo.";

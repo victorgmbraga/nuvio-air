@@ -653,7 +653,7 @@ static float ajPreviaAbertura(float x, float y, float w) {
   if (fixo == -2) { const char *e = getenv("NUVIO_AB_PREVIA_MS"); fixo = e ? atol(e) : -1; }
   ajImg(ajArte(AJA_FUNDO, 3), q, rr, 1);
   gfx_recorte(q.x, q.y, q.w, q.h);
-  abertura_previa(q, rr / box, valor[AJ_ABERTURA], valor[AJ_LOGO_APP] == LOGO_CLASSICO ? LOGO_CLASSICO : LOGO_NOVO,
+  abertura_previa(q, rr / box, valor[AJ_ABERTURA], logoapp_atual(),
                   fixo >= 0 ? (Uint32)fixo : SDL_GetTicks(), 1.0f);
   gfx_sem_recorte();
   return box;

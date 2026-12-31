@@ -107,6 +107,7 @@ static const Item TELA[] = {
       OPC(AJ_PROVEDORES_ESCOPO), OPC(AJ_DEBRID_RD), OPC(AJ_DEBRID_TB), OPC(AJ_DEBRID_PM), OPC(AJ_DEBRID_AD),
       OPC(AJ_DEBRID_AD_TESTAR), OPC(AJ_DEBRID_RD_TESTAR),
       OPC(AJ_DEBRID_TB_TESTAR), OPC(AJ_DEBRID_PM_TESTAR),
+#ifndef NV_SEM_CONTA   // semconta.h: sem servidores pessoais nem TV ao vivo
     ROT("Servidores pessoais"),
       OPC(AJ_JF_LIGADO), OPC(AJ_JF_SERVIDOR), OPC(AJ_JF_ENTRAR), OPC(AJ_JF_SAIR),
       OPC(AJ_EM_SERVIDOR), OPC(AJ_EM_ENTRAR), OPC(AJ_EM_SAIR),
@@ -133,6 +134,7 @@ static const Item TELA[] = {
     MAIS(),
     ROT("Se o canal não abre"),
       OPC(AJ_LIVETV_FORMATO), OPC(AJ_LIVETV_MODO), OPC(AJ_LIVETV_PROXY),
+#endif
 
   // ---- TELAS ---------------------------------------------------------------------
   SEC("Tela inicial", "Estilo, fileiras, barra lateral e Continuar assistindo", "aj_layout-dashboard"),
@@ -158,7 +160,9 @@ static const Item TELA[] = {
     ROT("Barra lateral"),
       OPC(AJ_MENU_TOPO), OPC(AJ_RAIL_MODERNA), OPC(AJ_RAIL), OPC(AJ_MENU_EXPLORAR),
       OPC(AJ_MENU_GUIA), OPC(AJ_MENU_AGENDA), OPC(AJ_MENU_PERFIL),
+#ifndef NV_SEM_CONTA
     ROT("Escolha de perfil"), OPC(AJ_PS_FUNDO), OPC(AJ_PS_CONTINUAR),
+#endif
     MAIS(),
     ROT("Estilo"), OPC(AJ_HERO_TRANSICAO),
     ROT("Fileiras"), OPC(AJ_ROTULOS), OPC(AJ_NOME_ADDON), OPC(AJ_SUFIXO_TIPO),
@@ -201,6 +205,9 @@ static const Item TELA[] = {
       OPC(AJ_NT_MAL), OPC(AJ_NT_EBERT), OPC(AJ_NT_SCORE), OPC(AJ_NT_ORDEM), OPC(AJ_NT_EP), OPC(AJ_MDB_CHAVE),
     ROT("Dados do título"),
       OPC(AJ_TMDB_LIGADO),
+#ifdef NV_SEM_CONTA
+      OPC(AJ_TMDB_CHAVE),
+#endif
     MAIS(),
     ROT("Notas"), OPC(AJ_MDB_LIGADO),
     ROT("Dados do título"),
@@ -261,8 +268,11 @@ OPC(AJ_RESOLUCAO), OPC(AJ_GPU_EFEITOS), OPC(AJ_AMPLIAR_UI), OPC(AJ_AMPLIACAO_ALG
     ROT("Memória"), OPC(AJ_TEX_MB),
 
   SEC("Sobre e ajuda", "Guia de uso, versão, atualização e registros", "aj_info"),
+#ifndef NV_SEM_CONTA   // semconta.h: sem o Guia de uso nem o tour da 2.0
     OPC(AJ_GUIA),
-    OPC(AJ_NOVIDADES20), OPC(AJ_DICASCONTROLE),
+    OPC(AJ_NOVIDADES20),
+#endif
+    OPC(AJ_DICASCONTROLE),
     OPC(AJ_APOIAR),
     OPC(AJ_AVISO_LEGAL),
     ROTS("App", ""), OPC(AJ_VERSAO_I), OPC(AJ_ATUALIZAR),
@@ -280,7 +290,9 @@ static const char *SECAO_AJUDA[] = {
   "Qualidade máxima, Dolby Vision e Atmos, e o que acontece durante e depois do vídeo.",
   "Idioma da interface, preferências de áudio e legenda e idioma dos metadados.",
   "Addons e plugins, debrid e servidores pessoais.",
+#ifndef NV_SEM_CONTA
   "Conexão dos provedores e diagnóstico de reprodução de canais ao vivo.",
+#endif
   "Estilo da home, fileiras, Continuar assistindo, barra lateral e escolha de perfil.",
   "Cor de destaque, transparência, tipografia, animações e relógio na tela.",
   "Informações visíveis, notas e fontes de dados da página de cada título.",

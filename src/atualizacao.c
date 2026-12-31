@@ -18,6 +18,7 @@
 // O irmao e novidades.c: mesmo cartao central, mesma regra de fechamento.
 #include "horafmt.h"
 #include "app_id.h"
+#include "semconta.h"
 #include "atualizacao.h"
 #include "ilha.h"
 #include "dados.h"
@@ -987,6 +988,7 @@ static int podeReconsultar(void) {
 }
 
 void atualizacao_verificar(void) {
+  if (NV_LOCAL) return;   // o release oficial traria o login de volta
 #ifdef NV_DTS_DEBUG
   return; /* Debug IPKs are installed explicitly, outside production updates. */
 #endif
@@ -1011,6 +1013,7 @@ void atualizacao_verificar(void) {
 }
 
 void atualizacao_procurar_agora(void) {
+  if (NV_LOCAL) return;
 #ifdef NV_DTS_DEBUG
   return;
 #endif

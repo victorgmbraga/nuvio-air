@@ -1,4 +1,5 @@
 #include "stalker.h"
+#include "semconta.h"
 #include "iptvid.h"
 #include "rede.h"
 #include "js.h"
@@ -172,6 +173,7 @@ static void carregarTravado(void) {
 // (que mostra o portal mascarado em Ajustes). Sem a trava, uma troca de perfil
 // zeraria `portal` no meio de um `chamar` que acabou de copia-lo.
 void stalker_carregar(void) {
+  if (NV_SEM_TV) return;   // semconta.h: nem a credencial e lida
   pthread_mutex_lock(&travaSessao);
   carregarTravado();
   pthread_mutex_unlock(&travaSessao);

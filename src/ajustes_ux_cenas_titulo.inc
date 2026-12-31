@@ -818,6 +818,9 @@ static int ajcNovaTitulo(int sec, int op) {
     case AJ_NT_EBERT: ajcT_nota(op, 9); return 1;
     case AJ_NT_SCORE: ajcT_nota(op, 10); return 1;
     case AJ_MDB_LIGADO: ajcT_notasTodas(op); return 1;
+#ifdef NV_SEM_CONTA
+    case AJ_TMDB_CHAVE:
+#endif
     case AJ_MDB_CHAVE: ajcT_mdbChave(); return 1;
     case AJ_DET_VEU: ajcT_veu(); return 1;
     case AJ_DET_DATA_CHEIA: ajcT_dataCheia(op); return 1;

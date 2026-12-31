@@ -16,6 +16,9 @@
 #include "ajustes.h"
 #include "agenda.h"
 #include "comentordem.h"
+#include "semconta.h"
+#include "dados.h"
+#include <ctype.h>
 #include "idiomacod.h"
 #include "linguas.h"
 extern void cat_historico_definir_id(const char *imdb, const char *tipo, int visto);
@@ -97,10 +100,32 @@ void extras_definir_chave(const char *chave) {
 
 int extras_mdblist_tem_chave(void) { return mdbChave[0] != 0; }
 
+// BUILD SEM CONTA (semconta.h): a chave digitada em Ajustes, no lugar da do pacote.
+static void mdbLocalAplicar(const char *t) {
+  size_t k = 0;
+  for (; *t && k + 1 < sizeof mdbChave; t++)
+    if (isalnum((unsigned char)*t) || *t == '-' || *t == '_') mdbChave[k++] = *t;
+  mdbChave[k] = 0;
+  snprintf(mdbChavePacote, sizeof mdbChavePacote, "%s", mdbChave);
+}
+#ifdef NV_SEM_CONTA
+void extras_mdblist_local(const char *chave) {
+  mdbLocalAplicar(chave ? chave : "");
+  if (mdbChave[0]) dados_gravar(NV_LOCAL_MDBLIST, mdbChave);
+  else dados_apagar(NV_LOCAL_MDBLIST);
+}
+#endif
+
 void extras_carregar(const char *dirArte) {
   char caminho[600];
   FILE *f;
   snprintf(dirArteEx, sizeof dirArteEx, "%s", dirArte ? dirArte : ".");
+  if (NV_LOCAL) {
+    char *t = dados_ler(NV_LOCAL_MDBLIST);
+    if (t) mdbLocalAplicar(t);
+    free(t);
+    if (mdbChave[0]) { printf("[extras] mdblist: chave desta TV\n"); fflush(stdout); return; }
+  }
   snprintf(caminho, sizeof caminho, "%s/mdblist.txt", dirArte ? dirArte : ".");
   f = fopen(caminho, "r");
   if (!f) { printf("[extras] mdblist ausente\n"); fflush(stdout); return; }

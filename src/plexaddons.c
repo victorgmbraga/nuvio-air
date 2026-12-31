@@ -1,6 +1,7 @@
 // Liga o Plex como origem extra de fontes do addons.c (um arquivo a parte para
 // plex.c compilar e ser testado sem arrastar o modulo de addons).
 #include "addons.h"
+#include "semconta.h"
 #include "plex.h"
 
 static int origem(const char *id, const char *tipo, int (*cancelado)(void *), void *ctx,
@@ -19,6 +20,7 @@ static int preparoConsultar(const void *p, const char *id, const char *tipo,
 }
 static void preparoLiberar(void *p) { plex_preparo_liberar(p); }
 void plex_ligar_aos_addons(void) {
+  if (NV_SEM_SERV) return;   // semconta.h
   static const OrigemPreparoOps ops = { preparoCapturar, preparoAtual, preparoConsultar, preparoLiberar };
   addons_definir_origem_extra(origem, plex_casamento_ativo);
   addons_definir_origem_extra_preparo(origem, &ops);

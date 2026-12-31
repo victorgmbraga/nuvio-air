@@ -23,5 +23,8 @@ void addonsui_ponteiro(int i, int b);
 int  addonsui_foco(void);
 int  addonsui_ao_vivo(void);
 int  addonsui_addon_ao_vivo(int i);
+// Build sem conta (semconta.h): abre o teclado da URL, e o addon armado (-1).
+void addonsui_adicionar(void);
+int  addonsui_armado(void);
 
 #endif

@@ -1,5 +1,6 @@
 // O aviso do lembrete de programa — ver guialembrete.h.
 #include "guialembrete.h"
+#include "semconta.h"
 #include "plrui.h"
 #include "ilha.h"
 #include "lembrete.h"
@@ -61,6 +62,7 @@ void glem_teste_cartao(const char *titulo, const char *canal, int curto) {
 int glem_cartao_aberto(void) { return modo == 1; }
 
 void glem_passo(float dt, Uint32 agora) {
+  if (NV_SEM_TV) return;   // lembrete de programa e do Guia (semconta.h)
   if (modo && agora - desde > (modo == 1 ? GLEM_CARTAO_MS : GLEM_CURTO_MS)) modo = 0;
   anim = anim_mola(anim, modo ? 1.0f : 0.0f, dt, NV_MOLA_TELA);
   // Perfil trocado: a lista e a do perfil novo.
