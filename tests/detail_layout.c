@@ -369,6 +369,30 @@ int main(void) {
     memset(&names, 0, sizeof names); names.nElenco = 1;
     strcpy(names.elenco[0].nome, "Late Actor");
     assert(desc_tmdb_elenco(credits, &names) == 1 && names.elenco[0].tmdb == 99); }
+  // Layout O(1) / O(N) em detail.c: xItem(SEC_EPISODIOS, c) direto sem loop O(N)
+  // e larguraTemporada sem rasterizacao de texto.
+  {
+    int r0 = txt_rasterizadas;
+    float x0 = ANC(NV_DETP_X), passoEp = epCardPasso();
+    for (int c = 0; c < 200; c++) {
+      float xi = xItem(SEC_EPISODIOS, c);
+      assert(fabsf(xi - (x0 + (float)c * passoEp)) < 0.01f);
+    }
+    CatItem serie = {0};
+    strcpy(serie.tipo, "series");
+    strcpy(serie.imdb, "tt9999999");
+    serie.nTemporadas = 20;
+    for (int t = 0; t < 20; t++) serie.temporadas[t] = t + 1;
+    cat_definir_tudo(&serie, 1, NULL, 0);
+    idx = 0;
+    float xAcc = ANC(NV_DETP_X);
+    int nT = secaoN(SEC_TEMPORADAS);
+    for (int c = 0; c < nT; c++) {
+      assert(fabsf(xItem(SEC_TEMPORADAS, c) - xAcc) < 0.01f);
+      xAcc += larguraItem(SEC_TEMPORADAS, c) + ANC(NV_DETP_TEMP_GAP);
+    }
+    assert(txt_rasterizadas == r0);
+  }
   puts("PASS: title/navigation and focus-only action group");
   return 0;
 }
