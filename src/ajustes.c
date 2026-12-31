@@ -3356,7 +3356,7 @@ int ajustes_cache_seek_mb(void) {
   return cacheSeekExiste() && v >= 0 && v < 4 ? MB[v] : 0;
 }
 int ajustes_icone_app(void) { return valor[AJ_ICONE_APP]; }
-int ajustes_logo_app(void) { int v = valor[AJ_LOGO_APP]; return NV_SO_NUVIO || v < 0 || v > 1 ? 0 : v; }
+int ajustes_logo_app(void) { int v = valor[AJ_LOGO_APP]; return NV_NUVIO_AIR || v < 0 || v > 1 ? 0 : v; }
 int ajustes_abertura(void) { int v = valor[AJ_ABERTURA]; return v < 0 || v > 2 ? 0 : v; }
 // R4: estilo proprio da segunda legenda. -1 / 0 = segue a principal.
 int ajustes_legendas_todas(void) { return valor[AJ_LEG_MOSTRAR] == 1; }

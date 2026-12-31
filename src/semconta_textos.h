@@ -47,7 +47,7 @@ static const char *const SEMCONTA_TXT[][2] = {
   { "Usado quando o arquivo não tem o idioma de áudio principal. \"Da conta\" segue o que está no seu perfil.",
     "Usado quando o arquivo não tem o idioma de áudio principal." },
   { "Qual pacote de selos desenha a lista de fontes. Do Nuvio é o pacote que vem no app; os outros são os pacotes da sua conta (importados no Nuvio web) e os que você adiciona aqui. Vale para este perfil. Se nenhum selo do pacote combinar com a fonte, ela usa os selos do app.",
-    "Qual pacote de selos desenha a lista de fontes. Do Nuvio é o pacote que vem no app; os outros são os que você adiciona aqui. Se nenhum selo do pacote combinar com a fonte, ela usa os selos do app." },
+    "Qual pacote de selos desenha a lista de fontes. Do Nuvio Air é o pacote que vem no app; os outros são os que você adiciona aqui. Se nenhum selo do pacote combinar com a fonte, ela usa os selos do app." },
   { "Adiciona um pacote de selos pelo link do JSON dele (no máximo 3 no total, contando os da conta). O pacote entra já escolhido.",
     "Adiciona um pacote de selos pelo link do JSON dele (no máximo 3). O pacote entra já escolhido." },
   { "Tira desta TV o pacote escolhido. Pacote que veio da conta só se remove na conta, no Nuvio web.",
@@ -66,9 +66,9 @@ static const char *const SEMCONTA_TXT[][2] = {
   { "A forma que a coleção tem na sua conta.", "A forma original da coleção." },
   { "Fica nesta TV e no seu perfil da conta, em todo aparelho onde você entrar.", "Fica guardada nesta TV." },
   { "A Lista do Nuvio fica nesta TV e no seu perfil da conta. O Trakt e o Simkl guardam também nas contas deles. Dá para mudar em Ajustes.",
-    "A Lista do Nuvio fica só nesta TV. O Trakt e o Simkl guardam na sua conta, e a lista desta TV também é gravada. Dá para mudar em Ajustes." },
+    "A Lista do Nuvio Air fica só nesta TV. O Trakt e o Simkl guardam na sua conta, e a lista desta TV também é gravada. Dá para mudar em Ajustes." },
   { "O título fica na Lista do Nuvio, nesta TV e no seu perfil da conta.",
-    "O título fica na Lista do Nuvio, nesta TV." },
+    "O título fica na Lista do Nuvio Air, nesta TV." },
 
   // sem TV ao vivo, sem servidores pessoais, um perfil so
   { "Addons, debrid e servidores pessoais",
@@ -136,13 +136,14 @@ static const char *const SEMCONTA_TXT[][2] = {
     "Versão, dicas do controle e registros" },
   { "Versão instalada, atualização e envio de registros para a equipe do app.",
     "Versão instalada, dicas do controle, aviso legal e registros desta TV." },
-  // o nome e so "Nuvio" (NV_SO_NUVIO)
+  // o nome e "Nuvio Air" (NV_NUVIO_AIR)
   { "A fileira Herói mostra um único cartão do tamanho da fileira. Com este endereço, o título vem da curadoria do Nuvio Legacy (um JSON com imdb e texto); sem resposta, o primeiro título da fileira. Vazio desliga.",
-    "A fileira Herói mostra um único cartão do tamanho da fileira. Com este endereço, o título vem da curadoria do Nuvio (um JSON com imdb e texto); sem resposta, o primeiro título da fileira. Vazio desliga." },
+    "A fileira Herói mostra um único cartão do tamanho da fileira. Com este endereço, o título vem da curadoria do Nuvio Air (um JSON com imdb e texto); sem resposta, o primeiro título da fileira. Vazio desliga." },
   { "Nuvio Legacy é apenas um player. Não hospeda, armazena, indexa, envia nem distribui conteúdo.\nNão vem com fontes: tudo que toca vem de addons, listas, servidores e contas de terceiros que você escolhe.\nVocê é responsável pelo que adiciona e assiste e por ter direito de acesso onde mora.\nO projeto não controla, recomenda nem verifica addons, listas ou serviços e não fornece links para conteúdo sem licença.\nAvisos de direitos autorais devem ir a quem hospeda o conteúdo.\nNão é afiliado ao Stremio, ao Nuvio oficial, a serviços de streaming ou debrid, nem a fabricantes de TV.",
-    "Nuvio é apenas um player. Não hospeda, armazena, indexa, envia nem distribui conteúdo.\nNão vem com fontes: tudo que toca vem de addons, listas, servidores e contas de terceiros que você escolhe.\nVocê é responsável pelo que adiciona e assiste e por ter direito de acesso onde mora.\nO projeto não controla, recomenda nem verifica addons, listas ou serviços e não fornece links para conteúdo sem licença.\nAvisos de direitos autorais devem ir a quem hospeda o conteúdo.\nNão é afiliado ao Stremio, ao Nuvio oficial, a serviços de streaming ou debrid, nem a fabricantes de TV." },
+    "Nuvio Air é apenas um player. Não hospeda, armazena, indexa, envia nem distribui conteúdo.\nNão vem com fontes: tudo que toca vem de addons, listas, servidores e contas de terceiros que você escolhe.\nVocê é responsável pelo que adiciona e assiste e por ter direito de acesso onde mora.\nO projeto não controla, recomenda nem verifica addons, listas ou serviços e não fornece links para conteúdo sem licença.\nAvisos de direitos autorais devem ir a quem hospeda o conteúdo.\nNão é afiliado ao Stremio, ao Nuvio oficial, a serviços de streaming ou debrid, nem a fabricantes de TV." },
   { "Nuvio Legacy é um player: addons e listas são de terceiros e você é responsável pelo que adiciona.\nAjustes › Sobre e ajuda › Aviso legal.",
-    "Nuvio é um player: addons e listas são de terceiros e você é responsável pelo que adiciona.\nAjustes › Sobre e ajuda › Aviso legal." },
+    "Nuvio Air é um player: addons e listas são de terceiros e você é responsável pelo que adiciona.\nAjustes › Sobre e ajuda › Aviso legal." },
+  { "Fonte: o Nuvio escolhe", "Fonte automática" },   // com "Nuvio Air" nao cabe no cartao
   { "Logo e abertura",
     "Abertura" },
 };
@@ -152,4 +153,59 @@ static const char *semConta(const char *s) {
   if (s) for (i = 0; i < sizeof SEMCONTA_TXT / sizeof *SEMCONTA_TXT; i++)
     if (s[0] == SEMCONTA_TXT[i][0][0] && !strcmp(s, SEMCONTA_TXT[i][0])) return SEMCONTA_TXT[i][1];
   return s;
+}
+
+// O APP SE CHAMA "Nuvio Air" (NV_NUVIO_AIR). Nestas frases "Nuvio" e o app; a troca e
+// feita DEPOIS da traducao, para valer nos outros idiomas sem mexer nas tabelas. Fora
+// daqui ficam as que falam do servico (catalogo, plugins, comunidade, Nuvio oficial).
+static const char *const NOME_APP[] = {
+  "Automático: a grade do Nuvio; o teclado da TV abre pelo botão Teclado da TV ou com OK no campo. Do app: só a grade do Nuvio, o teclado da TV nunca abre sozinho. Do sistema: o teclado da TV abre direto em todo campo; Voltar mostra a grade. Vale só nesta TV.",
+  "Do Nuvio",
+  "Do Nuvio: o nome do título em cima e os logos de qualidade embaixo. Do addon: o nome e a descrição exatamente como o addon manda — para quem já formata o texto no AIOStreams. Logo do título: a logo do título no lugar do nome escrito.",
+  "Em qualquer episódio, tenta primeiro a mesma fonte: a que você escolheu à mão neste título ou a que tocou (mesmo lançamento ou binge group do addon). Sem nada parecido, o Nuvio escolhe sozinho.",
+  "Escolha uma marca alternativa para o Nuvio nesta TV. Um agradecimento a quem apoia o projeto.",
+  "Ligado, a lista de fontes abre a cada play. Desligado, o Nuvio escolhe sozinho com as regras logo abaixo.",
+  "Ligado, o Nuvio pode convidar você a votar numa enquete curta na ilha do relógio. Desligado, nenhuma aparece. A escolha fica na sua conta.",
+  "Lista do Nuvio",
+  "Salvar na Lista do Nuvio",
+  "O que o Nuvio prioriza",
+  "O símbolo que o Nuvio mostra na abertura e nas telas de entrada. Novo é o play em degradê; Clássico é a TV retrô de sempre. Vale só nesta TV.",
+  "O teto de resolução das fontes que o Nuvio escolhe.",
+  "Para digitar, continua o teclado do Nuvio: o da Samsung só abre por este botão.",
+  "Procura agora uma versão nova do Nuvio. Se houver, abre o cartão com o que mudou e o botão de instalar. O app também confere sozinho a cada 6 horas.",
+  "Quanto tempo o Nuvio espera os add-ons antes de escolher.",
+  "Se o Nuvio te ajuda e você quiser apoiar quem faz o app, aponte a câmera do celular para um dos códigos. É opcional: nada muda no app.",
+  "Nuvio %s",
+  "Permita instalar apps do Nuvio e tente de novo",
+  "Pronto. Reinicie o Nuvio para usar a versão nova.",
+  "Em %s o Nuvio parou sem avisar. O registro daquela sessão (os últimos 200 KB do log, sem senhas nem chaves) ajuda a achar a causa. Quer enviar?",
+  "Em %s o Nuvio parou sem avisar. Se quiser, envie o registro daquela sessão para ajudar a encontrar a causa.",
+  "O título fica na Lista do Nuvio, nesta TV. Conecte o Trakt ou o Simkl em Ajustes para guardar também na sua conta.",
+};
+
+// `chave` e a frase em portugues; `r`, o que i18n() ia devolver. Cada par (frase,
+// idioma) e montado uma vez e guardado: i18n() roda por linha desenhada, em varios fios,
+// e quem chama guarda o ponteiro.
+static const char *nomeApp(const char *chave, const char *r, int lg) {
+  static char *pronta[sizeof NOME_APP / sizeof *NOME_APP][IDIOMA_N];
+  unsigned i;
+  if (lg < 0 || lg >= IDIOMA_N) return r;
+  for (i = 0; i < sizeof NOME_APP / sizeof *NOME_APP; i++) {
+    char *n, *nada = NULL, *d;
+    const char *p, *q;
+    size_t k = 0;
+    if (chave[0] != NOME_APP[i][0] || strcmp(chave, NOME_APP[i])) continue;
+    if ((n = __atomic_load_n(&pronta[i][lg], __ATOMIC_ACQUIRE)) != NULL) return n;
+    for (p = r; (p = strstr(p, "Nuvio")) != NULL; p += 5) k++;
+    if (!k || !(n = malloc(strlen(r) + 4 * k + 1))) return r;
+    for (p = r, d = n; (q = strstr(p, "Nuvio")) != NULL; p = q + 5) {
+      memcpy(d, p, (size_t)(q - p) + 5); d += q - p + 5;
+      memcpy(d, " Air", 4); d += 4;
+    }
+    strcpy(d, p);
+    if (__atomic_compare_exchange_n(&pronta[i][lg], &nada, n, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return n;
+    free(n);
+    return nada;
+  }
+  return r;
 }

@@ -341,8 +341,14 @@ static struct { unsigned long long h; unsigned n; int idx; } cache[I18N_CACHE];
 
 #ifdef NV_SEM_CONTA
 #include "semconta_textos.h"
-#endif
+static const char *i18nBusca(const char *s);
 const char *i18n(const char *s) {
+  return s && *s ? nomeApp(s, i18nBusca(s), ajustes_idioma()) : s;
+}
+static const char *i18nBusca(const char *s) {
+#else
+const char *i18n(const char *s) {
+#endif
   int lo = 0, hi = TAB_N - 1;
   unsigned long long h = 1469598103934665603ull;
   unsigned n = 0, slot;

@@ -316,13 +316,13 @@ for p in $PACOTES; do
   fi
   # Clipe mudo do canario de audio (#137, Video.PrimeAudio); so o host 6+ usa.
   [ "$p" = NuvioTpk40 ] || cp tizen-tpk/silencio.mp4 "$H/res/"
-  # A build de semconta.h se chama so "Nuvio": icone de tools/marca_so_nuvio.py.
+  # A build de semconta.h se chama "Nuvio Air": icone de tools/marca_nuvio_air.py.
   # O nome leva o resumo da imagem: a TV guarda o icone pelo nome do arquivo e
   # continuaria mostrando o antigo ("Legacy") ao instalar por cima.
   ICONE=icon.png; ICONE_PKG="$p.png"
   if [ "${NUVIO_TPK_SEM_CONTA:-}" = 1 ]; then
-    ICONE=icon-nuvio.png
-    ICONE_PKG="nuvio-$(cksum < "deploy/app/tizen/$ICONE" | cut -d' ' -f1).png"
+    ICONE=icon-nuvio-air.png
+    ICONE_PKG="nuvio-air-$(cksum < "deploy/app/tizen/$ICONE" | cut -d' ' -f1).png"
   fi
   rm -f "$H/shared/res/"*.png
   cp "deploy/app/tizen/$ICONE" "$H/shared/res/$ICONE_PKG"

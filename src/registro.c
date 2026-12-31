@@ -1,5 +1,6 @@
 #include "app_id.h"
 #include "registro.h"
+#include "semconta.h"
 #include "dados.h"
 #include "gfx.h"
 #include "text.h"

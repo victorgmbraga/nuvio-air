@@ -185,8 +185,8 @@ static void escapar(char *dst, size_t n, const char *s) {
   "display:flex;align-items:center;justify-content:center;margin:0 0 22px}" \
   ".v h1{margin:0}</style>"
 
-#if NV_SO_NUVIO
-#define CEL_MARCA "<div class=k>NUVIO</div>"
+#if NV_NUVIO_AIR
+#define CEL_MARCA "<div class=k>NUVIO AIR</div>"
 #else
 #define CEL_MARCA "<div class=k>NUVIO LEGACY</div>"
 #endif

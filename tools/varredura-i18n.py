@@ -217,7 +217,7 @@ NAO_E_TELA = ("printf", "fprintf", "puts", "fputs", "perror", "marco",
               "mfLigar",
               # logrede.c: log filter terms and LAN browser page, never TV UI.
               '"[fonte", "[voltafonte"', '"[abrir-diag]"', '"[tocar-diag]"',
-              "static const char PAGINA[]",
+              "static const char PAGINA[]", "LR_TITULO",
               "idioma_registrar", "assert", "_Static_assert",
               "EM_ASM", "MAIN_THREAD",
               # NOME DE ICONE NAO E TEXTO. gfx_icone recebe o basename do SVG

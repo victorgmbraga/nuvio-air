@@ -1,19 +1,24 @@
 #!/usr/bin/env python3
-"""Gera a marca so com "Nuvio" (sem "Legacy") da build de src/semconta.h.
+"""Gera a marca "NUVIO AIR" da build de src/semconta.h.
 
-Recorta as letras NUVIO das artes oficiais do logo Novo; nada e redesenhado:
-  marcas/logo-novo-horizontal.png -> marcas/nuvio-horizontal.png  (Sobre, tour)
-  marcas/logo-novo-marca.png      -> marcas/nuvio-marca.png       (abertura; mesma tela
+NUVIO sai das artes oficiais do logo Novo, sem redesenho. AIR entra no lugar de LEGACY,
+no mesmo traco (Montserrat Regular, OFL) e espacamento: tools/marca/air.png. O simbolo e
+o do logo Novo so em azul ("Ceu"): tools/marca/simbolo-ceu.svg, e o .png dele em 2x.
+  marcas/logo-novo-horizontal.png -> marcas/nuvio-air-horizontal.png  (Sobre, tour)
+  marcas/logo-novo-marca.png      -> marcas/nuvio-air-marca.png       (abertura; mesma tela
                                      do original, o app mede por ela)
-  tizen/icon.png                  -> tizen/icon-nuvio.png         (icone da TV)
+  marcas/logo-novo-simbolo.png    -> marcas/nuvio-air-simbolo.png     (dentro do app)
+  tizen/icon.png                  -> tizen/icon-nuvio-air.png         (icone da TV)
 Mudou a arte ao puxar o upstream, rode de novo:
 
-    python3 tools/marca_so_nuvio.py
+    python3 tools/marca_nuvio_air.py
 """
 import pathlib, struct, sys, zlib
 
 APP = pathlib.Path(__file__).resolve().parent.parent / "deploy/app"
 MARCAS = APP / "art/marcas"
+AIR = pathlib.Path(__file__).resolve().parent / "marca/air.png"
+CEU = AIR.with_name("simbolo-ceu.png")
 
 
 def ler(p):
@@ -26,7 +31,7 @@ def ler(p):
         if tipo == b"IHDR":
             w, h, bits, cor, _, _, ent = struct.unpack(">IIBBBBB", c)
             if bits != 8 or cor not in (2, 6) or ent:
-                sys.exit("marca_so_nuvio: %s: formato de PNG nao previsto" % p)
+                sys.exit("marca_nuvio_air: %s: formato de PNG nao previsto" % p)
         elif tipo == b"IDAT":
             dados += c
         pos += 12 + n
@@ -53,7 +58,7 @@ def gravar(p, w, linhas):
     def bloco(t, c): return struct.pack(">I", len(c)) + t + c + struct.pack(">I", zlib.crc32(t + c))
     p.write_bytes(b"\x89PNG\r\n\x1a\n" + bloco(b"IHDR", struct.pack(">IIBBBBB", w, len(linhas), 8, 6, 0, 0, 0))
                   + bloco(b"IDAT", zlib.compress(b"".join(b"\0" + bytes(l) for l in linhas), 9)) + bloco(b"IEND", b""))
-    print("%s: %dx%d" % (p.relative_to(APP), w, len(linhas)))
+    print("%s: %dx%d" % (p.name, w, len(linhas)))
 
 
 def trechos(linhas, x0, x1, y0, y1):
@@ -110,38 +115,83 @@ def colar(fundo, img, x0, y0):
             f[i + 3] = round(t / 255)
 
 
-def letras(linhas, x0, x1, y0, y1, nome):
-    """N U V I O: os cinco primeiros trechos da linha do nome (LEGACY sao mais seis)."""
+def nuvio(linhas, x0, x1, y0, y1, nome):
+    """As letras NUVIO (5 primeiros trechos; LEGACY sao mais seis), o vao ate o L e a
+    altura do L, que e a do AIR."""
     t = trechos(linhas, x0, x1, y0, y1)
-    if len(t) != 11: sys.exit("marca_so_nuvio: %s: esperava 11 letras, achei %d" % (nome, len(t)))
-    return t[0][0], t[4][1]
+    if len(t) != 11: sys.exit("marca_nuvio_air: %s: esperava 11 letras, achei %d" % (nome, len(t)))
+    ly0, ly1 = faixa(linhas, *t[5], y0, y1)
+    return t[0][0], t[4][1], t[5][0] - t[4][1], ly0, ly1
+
+
+def air(altura):
+    w, h, L = ler(AIR)
+    return escala((w, h, L), round(w * altura / h))
+
+
+def nome_air(linhas, x0, x1, y0, y1, nome):
+    """NUVIO AIR numa tela transparente do tamanho exato."""
+    a, b, vao, ly0, ly1 = nuvio(linhas, x0, x1, y0, y1, nome)
+    ny0, ny1 = faixa(linhas, a, b, y0, y1)
+    A = air(ly1 - ly0)
+    tela = [bytearray(l[a * 4:b * 4]) + bytearray((vao + A[0]) * 4) for l in linhas[ny0:ny1]]
+    colar(tela, A, b - a + vao, min(ly0 - ny0, ny1 - ny0 - A[1]))
+    return (b - a + vao + A[0], ny1 - ny0, tela), a, ny0
+
+
+def caixa(img, y1=None):
+    w, h, L = img
+    y1 = y1 or h
+    t = trechos(L, 0, w, 0, y1)
+    y0, yf = faixa(L, t[0][0], t[-1][1], 0, y1)
+    return t[0][0], t[-1][1], y0, yf
+
+
+def caber(img, larg, alt):
+    """`img` na maior largura que cabe em larg x alt."""
+    w, h, _ = img
+    while round(h * larg / w) > alt: larg -= 1
+    return escala(img, larg)
 
 
 def main():
+    ceu = ler(CEU)
+    ceu = recorte(ceu[2], *caixa(ceu))
+
     w, h, L = ler(MARCAS / "logo-novo-horizontal.png")
     sim = trechos(L, 0, w, 0, h)[0]
-    a, b = letras(L, sim[1], w, 0, h, "horizontal")
-    gravar(MARCAS / "nuvio-horizontal.png", b + sim[0], [l[:(b + sim[0]) * 4] for l in L])
+    nome, a, y0 = nome_air(L, sim[1], w, 0, h, "horizontal")
+    nw = a + nome[0] + sim[0]
+    nova = [bytearray(nw * 4) for _ in L]
+    sy0, sy1 = faixa(L, *sim, 0, h)
+    colar(nova, caber(ceu, sim[1] - sim[0], sy1 - sy0), sim[0], sy0)
+    colar(nova, nome, a, y0)
+    gravar(MARCAS / "nuvio-air-horizontal.png", nw, nova)
+
+    w, h, L = ler(MARCAS / "logo-novo-simbolo.png")
+    x0, x1, sy0, sy1 = caixa((w, h, L))
+    nova = [bytearray(w * 4) for _ in L]
+    colar(nova, caber(ceu, x1 - x0, sy1 - sy0), x0, sy0)
+    gravar(MARCAS / "nuvio-air-simbolo.png", w, nova)
 
     w, h, L = ler(MARCAS / "logo-novo-marca.png")
     vazia = [y for y in range(h) if not any(L[y][3::4])]
     corte = next(y for y in vazia if y > h // 3)          # o respiro entre o simbolo e o nome
-    a, b = letras(L, 0, w, corte, h, "marca")
-    y0, y1 = faixa(L, a, b, corte, h)
-    nome = recorte(L, a, b, y0, y1)
-    nova = [bytearray(l) if y < corte else bytearray(w * 4) for y, l in enumerate(L)]
+    nome, a, y0 = nome_air(L, 0, w, corte, h, "marca")
+    x0, x1, sy0, sy1 = caixa((w, h, L), corte)
+    nova = [bytearray(w * 4) for _ in L]
+    colar(nova, caber(ceu, x1 - x0, sy1 - sy0), x0, sy0)
     colar(nova, nome, (w - nome[0]) // 2, y0)
-    gravar(MARCAS / "nuvio-marca.png", w, nova)
+    gravar(MARCAS / "nuvio-air-marca.png", w, nova)
 
     w, h, I = ler(APP / "tizen/icon.png")
     fundo = [bytearray(bytes(I[y][:4]) * w) for y in range(h)]
-    sw, sh, S = ler(MARCAS / "logo-novo-simbolo.png")
-    simbolo, texto = escala((sw, sh, S), 250), escala(nome, 270)
-    vao = 38
+    simbolo, texto = escala(ceu, 270), escala(nome, 330)
+    vao = 48
     y = (h - simbolo[1] - vao - texto[1]) // 2
     colar(fundo, simbolo, (w - simbolo[0]) // 2 + 8, y)    # o play pesa a esquerda
     colar(fundo, texto, (w - texto[0]) // 2, y + simbolo[1] + vao)
-    gravar(APP / "tizen/icon-nuvio.png", w, fundo)
+    gravar(APP / "tizen/icon-nuvio-air.png", w, fundo)
 
 
 if __name__ == "__main__":

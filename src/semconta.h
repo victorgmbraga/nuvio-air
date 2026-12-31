@@ -29,10 +29,17 @@
 #define NV_SEM_SERV   NV_LOCAL
 #define NV_UM_PERFIL  NV_LOCAL
 
-// O NOME E A MARCA sao so "Nuvio". As artes (nuvio-marca.png, nuvio-horizontal.png e o
-// icone da TV) saem de tools/marca_so_nuvio.py; o logo Classico, que so existe com
-// "Legacy" desenhado, nao aparece.
-#define NV_SO_NUVIO   NV_LOCAL
+// O NOME E A MARCA sao "Nuvio Air". As artes (nuvio-air-marca.png,
+// nuvio-air-horizontal.png e o icone da TV) saem de tools/marca_nuvio_air.py; o logo
+// Classico, que so existe com "Legacy" desenhado, nao aparece. Nos textos, "Nuvio" vira
+// "Nuvio Air" quando e o app (NOME_APP em semconta_textos.h) e fica como esta quando e
+// o servico: catalogo do Nuvio, plugins do Nuvio, Nuvio oficial.
+#define NV_NUVIO_AIR  NV_LOCAL
+#if NV_NUVIO_AIR
+#define NV_NOME_APP   "Nuvio Air"
+#else
+#define NV_NOME_APP   "Nuvio"
+#endif
 
 // SEM GUIA DE USO E SEM BOAS-VINDAS: o app abre direto na Home. Nenhum cartao de
 // "primeira vez" (o tour da 2.0, os explicadores e as dicas do controle, que se
@@ -48,7 +55,7 @@
 
 #define NV_LOCAL_TXT_TMDB_R "Chave do TMDB"
 
-#define NV_LOCAL_TXT_MARCA  "Nuvio"
+#define NV_LOCAL_TXT_MARCA  NV_NOME_APP
 
 // A pilula "Restaurar padrao" de Ajustes, no lugar da folha de perfil.
 #define NV_LOCAL_TXT_REST   "Volta aparência, player, home e legendas ao padrão de fábrica."

@@ -26,8 +26,9 @@ const char *logoapp_nome(int logo) {
 
 const char *logoapp_caminho(int logo, int forma) {
   static const char *ARQ[LOGO_N][3] = {
-    { "logo-novo-simbolo.png", NV_SO_NUVIO ? "nuvio-marca.png" : "logo-novo-marca.png",
-                               NV_SO_NUVIO ? "nuvio-horizontal.png" : "logo-novo-horizontal.png" },
+    { NV_NUVIO_AIR ? "nuvio-air-simbolo.png" : "logo-novo-simbolo.png",
+                               NV_NUVIO_AIR ? "nuvio-air-marca.png" : "logo-novo-marca.png",
+                               NV_NUVIO_AIR ? "nuvio-air-horizontal.png" : "logo-novo-horizontal.png" },
     { "logo-classico.png",     "abertura.jpg",        "nuvio_wordmark.png" },
   };
   if (logo < 0 || logo >= LOGO_N || forma < 0 || forma > 2) return "";
