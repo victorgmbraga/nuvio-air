@@ -2,12 +2,15 @@
 #define main addonslista_fixture_main
 #define rede_baixar fixture_legacy_download
 #define rede_baixar_st fixture_legacy_download_st
+#define rede_baixar_medido_controle fixture_legacy_download_med
 #include "addonslista.c"
 #undef main
 #undef rede_baixar
 #undef rede_baixar_st
+#undef rede_baixar_medido_controle
 char *rede_baixar(const char *, int);
 char *rede_baixar_st(const char *, int, const char *const *, int *);
+char *rede_baixar_medido_controle(const char *, int, const char *const *, const RedeControle *, RedeMedida *);
 #include "../src/addons.c"
 #include <assert.h>
 
@@ -31,6 +34,19 @@ char *rede_baixar(const char *url, int seconds) {
 }
 char *rede_baixar_st(const char *url, int seconds, const char *const *h, int *status) {
   (void)h; *status = 200; return rede_baixar(url, seconds);
+}
+// A busca da tela passa por aqui, para poder ser cancelada em voo.
+char *rede_baixar_medido_controle(const char *url, int seconds, const char *const *h,
+                                  const RedeControle *control, RedeMedida *measure) {
+  int st = 0;
+  if (measure) memset(measure, 0, sizeof *measure);
+  if (control && control->cancelado && *control->cancelado) {
+    if (measure) measure->cancelado = 1;
+    return NULL;
+  }
+  char *body = rede_baixar_st(url, seconds, h, &st);
+  if (measure) { measure->status = st; measure->bytes = body ? (long)strlen(body) : 0; }
+  return body;
 }
 int main(void) {
   nAddon = 2; memset(addon, 0, sizeof addon);

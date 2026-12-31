@@ -1,7 +1,10 @@
 // Cold-start account resources must wait for an explicit manifest declaration.
+#define rede_baixar_medido_controle fixture_download_med
 #define main addonslista_fixture_main
 #include "addonslista.c"
 #undef main
+#undef rede_baixar_medido_controle
+char *rede_baixar_medido_controle(const char *, int, const char *const *, const RedeControle *, RedeMedida *);
 #include "../src/addons.c"
 #include <assert.h>
 
