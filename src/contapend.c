@@ -11,6 +11,7 @@
 #include "jsw.h"
 #include <ctype.h>
 #include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -55,11 +56,51 @@ typedef struct {
 } Ent;
 
 static pthread_mutex_t trava = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t discoTrava = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t gravRev, gravDiscoRev;
 static Ent *ents;
 static int nEnt, capEnt, carregado;
 static char usuario[80];
 static long long (*relogio)(void);
 static int semFio;
+
+// Indice hash aberto compacto (8192 slots x int16_t = 16 KB) por
+// (sup, perfil, id, temp, ep), mantido sob `trava`. Evita varredura linear
+// O(4000) por card em 60 FPS via contapend_estado().
+#define CP_HASH_SLOTS 8192
+static int16_t hashSlots[CP_HASH_SLOTS];
+static int hashSujo = 1;
+static int nTempSemEp = 0;
+
+static unsigned hashChave(char sup, int perfil, const char *id, int t, int e) {
+  unsigned h = 2166136261u;
+  h = (h ^ (unsigned char)sup) * 16777619u;
+  h = (h ^ (unsigned)perfil) * 16777619u;
+  h = (h ^ (unsigned)t) * 16777619u;
+  h = (h ^ (unsigned)e) * 16777619u;
+  for (const unsigned char *s = (const unsigned char *)id; *s; s++)
+    h = (h ^ *s) * 16777619u;
+  return h;
+}
+
+static void hashInserir(int idx) {
+  const Ent *x = &ents[idx];
+  unsigned slot = hashChave(x->sup, x->perfil, x->id, x->temp, x->ep) & (CP_HASH_SLOTS - 1);
+  while (hashSlots[slot] >= 0) slot = (slot + 1) & (CP_HASH_SLOTS - 1);
+  hashSlots[slot] = (int16_t)idx;
+}
+
+static void garantirHash(void) {
+  int i;
+  if (!hashSujo) return;
+  memset(hashSlots, -1, sizeof hashSlots);
+  nTempSemEp = 0;
+  for (i = 0; i < nEnt; i++) {
+    hashInserir(i);
+    if (ents[i].sup == 'V' && ents[i].ep == 0 && ents[i].temp != 0) nTempSemEp++;
+  }
+  hashSujo = 0;
+}
 
 // ---------------------------------------------------------------- base
 
@@ -126,30 +167,52 @@ static void nomeArquivo(char *d, size_t tam) {
   snprintf(d, tam, "conta-pend-%s.txt", u[0] ? u : "anon");
 }
 
-// So com a trava.
-static void gravar(void) {
-  char arq[128], *buf, *p;
+typedef struct {
+  char arq[128];
+  char *buf;
+  int apagar;
+  uint64_t rev;
+} PendGrav;
+
+// Serializa sob `trava`; a escrita em disco roda fora de `trava` sob `discoTrava`
+// para nao bloquear leitores de RAM em 60 FPS durante fsync/I/O.
+static void prepararGravacao(PendGrav *g) {
+  char *p;
   size_t tam = 64;
   int i;
+  memset(g, 0, sizeof *g);
+  nomeArquivo(g->arq, sizeof g->arq);
+  g->rev = ++gravRev;
+  if (!nEnt) { g->apagar = 1; return; }
   for (i = 0; i < nEnt; i++) tam += sizeof(Ent) + 64;   // linha <= campos + TABs
-  buf = (char *)malloc(tam);
-  if (!buf) return;
-  p = buf;
+  g->buf = (char *)malloc(tam);
+  if (!g->buf) { g->rev = 0; return; }
+  p = g->buf;
   *p = 0;
   for (i = 0; i < nEnt; i++) {
     const Ent *e = &ents[i];
-    int k = snprintf(p, tam - (size_t)(p - buf),
+    int k = snprintf(p, tam - (size_t)(p - g->buf),
                      "%c\t%c\t%d\t%d\t%s\t%s\t%d\t%d\t%lld\t%lld\t%s\t%s\t%d\t%d\n",
                      e->sup, e->op, e->conf, e->perfil, e->id, e->tipo,
                      e->temp, e->ep, e->ms, e->confMs, e->nome, e->poster,
                      e->destinos, e->tvdbEp);
-    if (k < 0 || (size_t)k >= tam - (size_t)(p - buf)) break;
+    if (k < 0 || (size_t)k >= tam - (size_t)(p - g->buf)) break;
     p += k;
   }
-  nomeArquivo(arq, sizeof arq);
-  if (nEnt) dados_gravar(arq, buf);
-  else dados_apagar(arq);
-  free(buf);
+}
+
+static void executarGravacao(PendGrav *g) {
+  if (!g->rev) return;
+  pthread_mutex_lock(&discoTrava);
+  if (g->rev > gravDiscoRev) {
+    if (g->apagar) dados_apagar(g->arq);
+    else if (g->buf) dados_gravar(g->arq, g->buf);
+    gravDiscoRev = g->rev;
+  }
+  pthread_mutex_unlock(&discoTrava);
+  free(g->buf);
+  g->buf = NULL;
+  g->rev = 0;
 }
 
 static int caber(int n) {
@@ -212,9 +275,12 @@ static int garantir(void) {
   if (!u) u = "";
   if (carregado && !strcmp(usuario, u)) return 1;
   nEnt = 0;
+  hashSujo = 1;
+  nTempSemEp = 0;
   snprintf(usuario, sizeof usuario, "%s", u);
   carregado = 1;
   lerArquivo();
+  hashSujo = 1;
   if (nEnt) {
     int i, p = 0;
     for (i = 0; i < nEnt; i++) if (!ents[i].conf) p++;
@@ -225,16 +291,23 @@ static int garantir(void) {
 }
 
 static int achar(char sup, int perfil, const char *id, int t, int e) {
-  int i;
-  for (i = 0; i < nEnt; i++)
-    if (ents[i].sup == sup && ents[i].perfil == perfil && ents[i].temp == t &&
-        ents[i].ep == e && !strcmp(ents[i].id, id)) return i;
-  return -1;
+  unsigned slot;
+  if (!nEnt) return -1;
+  garantirHash();
+  slot = hashChave(sup, perfil, id, t, e) & (CP_HASH_SLOTS - 1);
+  for (;;) {
+    int idx = hashSlots[slot];
+    if (idx < 0) return -1;
+    if (ents[idx].sup == sup && ents[idx].perfil == perfil && ents[idx].temp == t &&
+        ents[idx].ep == e && !strcmp(ents[idx].id, id)) return idx;
+    slot = (slot + 1) & (CP_HASH_SLOTS - 1);
+  }
 }
 
 static void tirar(int i) {
   memmove(&ents[i], &ents[i + 1], sizeof *ents * (size_t)(nEnt - i - 1));
   nEnt--;
+  hashSujo = 1;
 }
 
 // So com a trava. Devolve 1 quando a entrada mudou.
@@ -270,6 +343,10 @@ static int registrar(char sup, int perfil, const char *id, const char *tipo,
     snprintf(x->id, sizeof x->id, "%s", id);
     x->temp = t;
     x->ep = e;
+    if (!hashSujo) {
+      hashInserir(nEnt - 1);
+      if (sup == 'V' && e == 0 && t != 0) nTempSemEp++;
+    }
   }
   x->op = op;
   x->conf = 0;
@@ -293,6 +370,7 @@ int contapend_episodios(const char *imdb, const char *tipo,
   char id[24];
   int i, k = 0, perfil = perfis_ativo();
   long long ms = contapend_agora_ms();
+  PendGrav g = {0};
   idVisto(imdb, id, sizeof id);
   if (!id[0] || !pares || n < 1 || perfil < 1 || !sessao_logada()) return 0;
   pthread_mutex_lock(&trava);
@@ -302,24 +380,27 @@ int contapend_episodios(const char *imdb, const char *tipo,
         k += registrar('V', perfil, id, tipo && tipo[0] ? tipo : "series",
                        pares[i].temporada, pares[i].episodio,
                        visto ? '+' : '-', "", "", ms);
-    if (k) gravar();
+    if (k) prepararGravacao(&g);
   }
   pthread_mutex_unlock(&trava);
+  executarGravacao(&g);
   return k;
 }
 
 int contapend_titulo(const char *imdb, const char *tipo, int visto) {
   char id[24];
   int k = 0, perfil = perfis_ativo();
+  PendGrav g = {0};
   idVisto(imdb, id, sizeof id);
   if (!id[0] || perfil < 1 || !sessao_logada()) return 0;
   pthread_mutex_lock(&trava);
   if (garantir()) {
     k = registrar('V', perfil, id, tipo && !strcmp(tipo, "series") ? "series" : "movie",
                   0, 0, visto ? '+' : '-', "", "", contapend_agora_ms());
-    if (k) gravar();
+    if (k) prepararGravacao(&g);
   }
   pthread_mutex_unlock(&trava);
+  executarGravacao(&g);
   return k;
 }
 
@@ -327,15 +408,17 @@ int contapend_lista(const char *imdb, const char *tipo, const char *nome,
                     const char *poster, int salvo) {
   char id[24];
   int k = 0, perfil = perfis_ativo();
+  PendGrav g = {0};
   idLista(imdb, id, sizeof id);
   if (!id[0] || perfil < 1 || !sessao_logada()) return 0;
   pthread_mutex_lock(&trava);
   if (garantir()) {
     k = registrar('L', perfil, id, tipo, 0, 0, salvo ? '+' : '-',
                   nome, poster, contapend_agora_ms());
-    if (k) gravar();
+    if (k) prepararGravacao(&g);
   }
   pthread_mutex_unlock(&trava);
+  executarGravacao(&g);
   return k;
 }
 
@@ -345,6 +428,7 @@ long long contapend_gesto_alvos(const char *imdb, const char *tipo,
   char id[24], temps[160] = "";
   int i, k = 0, perfil = perfis_ativo();
   long long ms = contapend_agora_ms();
+  PendGrav g = {0};
   idVisto(imdb, id, sizeof id);
   if (!id[0] || perfil < 1 || n < 0 || (n && !pares)) return 0;
   if (!sessao_logada() && !(destinos & (VISTO_TRAKT | VISTO_SIMKL))) return 0;
@@ -372,8 +456,9 @@ long long contapend_gesto_alvos(const char *imdb, const char *tipo,
       ents[p].tvdbEp = tvdbEps && tvdbEps[i] > 0 ? tvdbEps[i] : 0;
     }
   }
-  if (k) gravar();
+  if (k) prepararGravacao(&g);
   pthread_mutex_unlock(&trava);
+  executarGravacao(&g);
   return k ? ms : 0;
 }
 
@@ -386,16 +471,35 @@ long long contapend_gesto(const char *imdb, const char *tipo,
 
 int contapend_estado(const char *imdb, const char *tipo, int t, int e, long long remotoMs, int remoto) {
   char id[24];
-  int i, melhor = -1, perfil = perfis_ativo();
+  int melhor = -1, perfil = perfis_ativo();
+  PendGrav g = {0};
   idVisto(imdb, id, sizeof id);
   pthread_mutex_lock(&trava);
   garantir();
-  for (i = 0; i < nEnt; i++) {
-    Ent *p = &ents[i];
-    if (p->sup != 'V' || p->perfil != perfil || strcmp(p->id, id) ||
-        !((p->temp == t && p->ep == e) || (p->ep == 0 && e == 0) ||
-          (!p->ep && e > 0 && !strcmp(p->tipo, "series") && (!tipo || !strcmp(tipo, p->tipo))))) continue;
-    if (melhor < 0 || p->ms >= ents[melhor].ms) melhor = i;
+  if (nEnt > 0) {
+    garantirHash();
+    if (nTempSemEp == 0) {
+      int k1 = achar('V', perfil, id, t, e);
+      if (k1 >= 0) melhor = k1;
+      if (t != 0 || e != 0) {
+        int k2 = achar('V', perfil, id, 0, 0);
+        if (k2 >= 0) {
+          Ent *p = &ents[k2];
+          if (e == 0 || (e > 0 && !strcmp(p->tipo, "series") && (!tipo || !strcmp(tipo, p->tipo)))) {
+            if (melhor < 0 || p->ms > ents[melhor].ms || (p->ms == ents[melhor].ms && k2 > melhor))
+              melhor = k2;
+          }
+        }
+      }
+    } else {
+      for (int i = 0; i < nEnt; i++) {
+        Ent *p = &ents[i];
+        if (p->sup != 'V' || p->perfil != perfil || strcmp(p->id, id) ||
+            !((p->temp == t && p->ep == e) || (p->ep == 0 && e == 0) ||
+              (!p->ep && e > 0 && !strcmp(p->tipo, "series") && (!tipo || !strcmp(tipo, p->tipo))))) continue;
+        if (melhor < 0 || p->ms >= ents[melhor].ms) melhor = i;
+      }
+    }
   }
   if (melhor >= 0) {
     if (remoto < 0 || remotoMs <= ents[melhor].ms) remoto = ents[melhor].op == '+'; else if (remotoMs > ents[melhor].ms) {
@@ -409,10 +513,11 @@ int contapend_estado(const char *imdb, const char *tipo, int t, int e, long long
       ents[melhor].op = remoto ? '+' : '-';
       ents[melhor].destinos = 0;
       ents[melhor].conf = 1;
-      gravar();
+      prepararGravacao(&g);
     }
   }
   pthread_mutex_unlock(&trava);
+  executarGravacao(&g);
   return remoto;
 }
 
@@ -436,6 +541,7 @@ static void repetirOverrides(const Ent *titulo, int destinos) {
 static void confirmar(const char *usu, const Ent *env, int n, int destino) {
   int i, k;
   long long agora = contapend_agora_ms();
+  PendGrav g = {0};
   pthread_mutex_lock(&trava);
   if (carregado && !strcmp(usuario, usu)) {
     for (i = 0; i < n; i++) {
@@ -447,9 +553,10 @@ static void confirmar(const char *usu, const Ent *env, int n, int destino) {
         ents[k].confMs = agora;
       }
     }
-    gravar();
+    prepararGravacao(&g);
   }
   pthread_mutex_unlock(&trava);
+  executarGravacao(&g);
 }
 
 int contapend_gesto_atual(const char *imdb, int t, int e, long long ms) {
@@ -469,6 +576,7 @@ void contapend_confirmar_gesto(const char *imdb, const VistoPar *pares, int n,
                               long long ms, int destinos) {
   char id[24];
   int i, perfil = perfis_ativo();
+  PendGrav g = {0};
   idVisto(imdb, id, sizeof id);
   pthread_mutex_lock(&trava);
   garantir();
@@ -480,19 +588,22 @@ void contapend_confirmar_gesto(const char *imdb, const VistoPar *pares, int n,
       ents[k].conf = !ents[k].destinos;
     }
   }
-  gravar();
+  prepararGravacao(&g);
   pthread_mutex_unlock(&trava);
+  executarGravacao(&g);
 }
 
 // A conta tem uma mudanca MAIS NOVA que o gesto: o gesto sai (ultima vence).
 static void superar(const char *usu, const Ent *env) {
   int k;
+  PendGrav g = {0};
   pthread_mutex_lock(&trava);
   if (carregado && !strcmp(usuario, usu)) {
     k = achar(env->sup, env->perfil, env->id, env->temp, env->ep);
-    if (k >= 0 && ents[k].op == env->op && ents[k].ms == env->ms) { tirar(k); gravar(); }
+    if (k >= 0 && ents[k].op == env->op && ents[k].ms == env->ms) { tirar(k); prepararGravacao(&g); }
   }
   pthread_mutex_unlock(&trava);
+  executarGravacao(&g);
 }
 
 // ---------------------------------------------------------------- vistos
@@ -984,16 +1095,18 @@ void contapend_chutar(void) {
 static int oculto(char sup, const char *id, int t, int e, long long remotoMs) {
   if (sup == 'L') {
     int k, perfil = perfis_ativo(), res = 0;
+    PendGrav g = {0};
     pthread_mutex_lock(&trava);
     if (garantir()) {
       k = achar(sup, perfil, id, t, e);
       if (k >= 0 && ents[k].op == '-') {
         if (remotoMs > ents[k].ms) {
-          if (!ents[k].conf) { tirar(k); gravar(); }
+          if (!ents[k].conf) { tirar(k); prepararGravacao(&g); }
         } else res = 1;
       }
     }
     pthread_mutex_unlock(&trava);
+    executarGravacao(&g);
     return res;
   }
   return contapend_estado(id, NULL, t, e, remotoMs, 1) == 0;
@@ -1084,13 +1197,15 @@ int contapend_aplicar_local(void) {
 
 void contapend_podar(long long desdeMs) {
   int i, mudou = 0;
+  PendGrav g = {0};
   pthread_mutex_lock(&trava);
   if (garantir()) {
     for (i = nEnt - 1; i >= 0; i--)
       if (ents[i].sup == 'L' && ents[i].op == '+' && ents[i].conf && ents[i].confMs < desdeMs) { tirar(i); mudou = 1; }
-    if (mudou) gravar();
+    if (mudou) prepararGravacao(&g);
   }
   pthread_mutex_unlock(&trava);
+  executarGravacao(&g);
 }
 
 int contapend_pendentes(void) {
@@ -1104,6 +1219,8 @@ int contapend_pendentes(void) {
 void contapend_esquecer(void) {
   pthread_mutex_lock(&trava);
   nEnt = 0;
+  hashSujo = 1;
+  nTempSemEp = 0;
   carregado = 0;
   usuario[0] = 0;
   pthread_mutex_unlock(&trava);
