@@ -11,6 +11,7 @@
 #include "qrtex.h"
 #include "descoberta.h"
 #include "ponteiro.h"
+#include "semconta.h"
 
 #define HV_W 1240.0f
 #define HV_H 520.0f
@@ -30,13 +31,18 @@ static GLuint qrTextura(void) {
   return texQr;
 }
 
-static void ok(int a, int b) { (void)a; (void)b; sync_manual_addons(); }
+static int pediuAddons;
+int homevazio_pediu_addons(void) { int v = pediuAddons; pediuAddons = 0; return v; }
+static void ok(int a, int b) {
+  (void)a; (void)b;
+  if (NV_LOCAL) pediuAddons = 1; else sync_manual_addons();
+}
 
 void homevazio_desenhar(float alfa) {
   GfxRect p = { (NV_TELA_W - HV_W) * 0.5f, (NV_TELA_H - HV_H) * 0.5f + 40.0f, HV_W, HV_H };
   GfxRect qr = { p.x + p.w - HV_QR - 56.0f, p.y + (p.h - HV_QR) * 0.5f, HV_QR, HV_QR };
   float tx = p.x + 64.0f, tw = qr.x - tx - 56.0f, y = p.y + 72.0f;
-  const char *rot = i18n("Sincronizar addons");
+  const char *rot = i18n(NV_LOCAL ? "Adicionar por URL…" : "Sincronizar addons");
   GfxRect b;
   GLuint t;
   TxtLinha l;
@@ -47,13 +53,14 @@ void homevazio_desenhar(float alfa) {
   y += l.h + 22.0f;
   y += txt_bloco(TXT_BODY, "Configure seus add-ons no celular, na sua conta Nuvio. A TV acompanha sozinha.",
                 200, 203, 210, tx, y, tw, 40, alfa, 3) + 14.0f;
-  txt_bloco(TXT_CAPTION, "Aponte a câmera do celular para o QR code e siga o guia.",
+  if (!NV_LOCAL) txt_bloco(TXT_CAPTION, "Aponte a câmera do celular para o QR code e siga o guia.",
             160, 163, 172, tx, y, tw, 34, alfa, 2);
   l = txt_linha(TXT_BODY, rot, 24, 24, 26, 255);
   b = (GfxRect){ tx, p.y + p.h - 64.0f - 76.0f, (float)l.w + 88.0f, 76.0f };
   gfx_vidro_pilula_cheia(b, 0.5f, 1.0f, alfa);   // sempre focado: e o unico alvo
   txt_desenhar_alpha(l, b.x + (b.w - l.w) * 0.5f, b.y + (b.h - l.h) * 0.5f, alfa);
   ponteiro_alvo(b.x, b.y, b.w, b.h, NULL, ok, 0, 0);
+  if (NV_LOCAL) return;   // o guia do QR ensina a configurar pela conta
   gfx_cor((GfxRect){ qr.x - 14.0f, qr.y - 14.0f, qr.w + 28.0f, qr.h + 28.0f }, 0.05f, 1, 1, 1, alfa);
   t = qrTextura();
   if (t) {

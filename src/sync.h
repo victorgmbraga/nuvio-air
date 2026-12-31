@@ -88,6 +88,8 @@ void sync_sujar_progresso(void);
 // The user toggled the addon at `url`: queue that flag for a row-level write
 // and keep it across restart. Membership and order remain the account's.
 void sync_sujar_addons(const char *url);
+// Build sem conta (semconta.h): grava a lista inteira desta TV. No-op na normal.
+void sync_addons_locais_gravar(void);
 
 // Ultimo instante em que um ciclo terminou bem (SDL_GetTicks); 0 se nunca.
 unsigned sync_ultimo_ok(void);

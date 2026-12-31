@@ -3,6 +3,8 @@
 // cancela. A lista mostra valor e chevron, a ficha explica alcance e padrao.
 // IDs, chaves persistidas e indices de valores continuam os legados.
 #include "ajustes.h"
+#include "semconta.h"
+#include "nuvem.h"
 #include "legfontes.h"
 #include "logrede.h"
 #include "jsw.h"
@@ -725,6 +727,9 @@ typedef enum {
   // Hero logo and information size (0 Normal, 1 Grande, 2 Muito grande). LOCAL, append-only.
   AJ_HERO_TAMANHO,
   AJ_HERO_PASTA_DETALHES, // Device-local folder hero details, append-only; on by default.
+#ifdef NV_SEM_CONTA
+  AJ_TMDB_CHAVE,   // a chave digitada nesta TV (semconta.h); o valor mora em chave-tmdb.txt
+#endif
   AJ_N
 } OpcaoId;
 _Static_assert(DEBRID_RD == 0 && DEBRID_TB == 1 && DEBRID_PM == 2 && DEBRID_AD == 3,
@@ -1535,7 +1540,11 @@ static const Opcao OPCOES[AJ_N] = {
   // Integracoes — MDBList. O master liga/desliga a consulta; os demais
   // escolhem quais fontes de nota viram cartao na pagina de titulo.
   ESC("MDBList",                    V_LIGA, 2),   // mdblist_enabled
+#ifdef NV_SEM_CONTA
+  ACAO("Chave do MDBList"),                       // digitada nesta TV (semconta.h)
+#else
   LER("Chave do MDBList"),                        // mdblist_api_key (status)
+#endif
   ESC("Notas do Trakt",             V_LIGA, 2),   // mdblist_show_trakt
   ESC("Notas do IMDb",              V_LIGA, 2),   // mdblist_show_imdb
   ESC("Notas do TMDB",              V_LIGA, 2),   // mdblist_show_tmdb
@@ -1863,6 +1872,9 @@ static const Opcao OPCOES[AJ_N] = {
   ESC("Suavizar degradês", V_DEGRADES, 3),
   ESC("Tamanho do destaque", V_HERO_TAMANHO, 3),       // local: heroSizeLocal
   ESC("Mostrar detalhes da pasta no destaque", V_LIGA, 2),
+#ifdef NV_SEM_CONTA
+  ACAO(NV_LOCAL_TXT_TMDB_R),
+#endif
 };
 
 // Nome de cada opcao no arquivo. O formato era POSICIONAL — uma linha por
@@ -2196,6 +2208,9 @@ static const char *CHAVE[] = {
   "suavizarDegradesLocal",
   "heroSizeLocal",
   "heroFolderDetailsLocal",
+#ifdef NV_SEM_CONTA
+  "-tmdbChave",
+#endif
 };
 // QUATRO VETORES PARALELOS indexados pelo mesmo enum AJ_*: OPCOES, CHAVE,
 // valor e as secoes. OPCOES ja e declarado [AJ_N], e `valor` aceita inicializacao
@@ -3147,7 +3162,53 @@ float ajustes_tamanho_ajustes(void) {
 }
 // The phone always uses List. Keep the stored TV preference unchanged.
 static int ajLayoutSelecionavel(void) { return !telefoneui_ativo(); }
+#ifdef NV_SEM_CONTA
+// FORA DESTA BUILD (semconta.h): servidores pessoais, TV ao vivo, escolha de
+// perfil, logo Classico, Guia de uso e o tour da 2.0. Nenhum atalho leva a elas.
+static int ajRemovido(int op) {
+  switch (op) {
+    case AJ_JF_LIGADO: case AJ_JF_SERVIDOR: case AJ_JF_ENTRAR: case AJ_JF_SAIR:
+    case AJ_EM_SERVIDOR: case AJ_EM_ENTRAR: case AJ_EM_SAIR: case AJ_PX_ENTRAR:
+    case AJ_PX_SERVIDOR: case AJ_PX_SAIR: case AJ_IPTV_ORDEM: case AJ_IPTV_CONTA:
+    case AJ_IPTV_NOME: case AJ_IPTV_ATIVA: case AJ_IPTV_LISTA_STALKER: case AJ_IPTV_ADD_STALKER:
+    case AJ_IPTV_LISTA_XTREAM: case AJ_IPTV_ADD_XTREAM: case AJ_IPTV_LISTA_M3U:
+    case AJ_IPTV_ADD_M3U: case AJ_IPTV_REMOVER: case AJ_IPTV_ACOES: case AJ_IPTV_EXCLUIR:
+    case AJ_XTREAM_SERVIDOR: case AJ_XTREAM_USUARIO: case AJ_XTREAM_SENHA: case AJ_XTREAM_CONTA:
+    case AJ_XTREAM_CONEXOES: case AJ_XTREAM_LIMPAR: case AJ_STALKER_PORTAL: case AJ_STALKER_MAC:
+    case AJ_STALKER_LIMPAR: case AJ_M3U_URL: case AJ_M3U_EPG: case AJ_M3U_LIMPAR:
+    case AJ_IPTV_SALVAR: case AJ_IPTV_CANCELAR: case AJ_GUIA_ORDEM: case AJ_GUIA_FONTE:
+    case AJ_GUIA_RECARREGAR: case AJ_EPG_PAIS: case AJ_EPG_MEMORIA: case AJ_GUIA_CATEGORIAS:
+    case AJ_URL_LISTA: case AJ_URL_M3U_ADD: case AJ_URL_XMLTV_ADD: case AJ_URL_REM:
+    case AJ_LIVETV_SUGERIR: case AJ_LIVETV_DIAG: case AJ_LIVETV_RES: case AJ_LIVETV_ESPERA:
+    case AJ_LIVETV_FORMATO: case AJ_LIVETV_MODO: case AJ_LIVETV_PROXY: case AJ_PS_FUNDO:
+    case AJ_PS_CONTINUAR: case AJ_LOGO_APP: case AJ_GUIA: case AJ_NOVIDADES20:
+      return 1;
+    default: return 0;
+  }
+}
+// O QUE SO FAZ SENTIDO COM A CONTA OU COM UM SERVIDOR QUE ESTA BUILD NAO TEM
+// (semconta.h): linha que so saberia dizer "indisponivel" nao aparece.
+static int ajSoComConta(int op) {
+  switch (op) {
+    case AJ_SAIR: case AJ_SYNC: case AJ_PERFIL_ATIVO: case AJ_PERFIL_INFANTIL: case AJ_HIST_CONTA:
+    case AJ_ADDONS_PRINCIPAL: case AJ_COL_ARTE_CONTA: case AJ_SOCIAL: case AJ_ENQUETES:
+    case AJ_ATUALIZAR: case AJ_ENVIAR_LOG: case AJ_ENVIO_AUTO:
+    case AJ_AMIGOS_ESTILO: case AJ_PERFIL_PESQ: case AJ_PERFIL_EDITAR:
+    case AJ_PROVEDORES_ESCOPO:   // perfil unico: nada a separar por perfil
+    case AJ_MENU_GUIA:
+      return 1;
+    case AJ_DISCORD: return !discord_disponivel();
+    case AJ_TRAKT:   return !nuvem_trakt_cliente()[0];
+    case AJ_SIMKL:   return !nuvem_simkl_cliente()[0];
+    case AJ_MENU_PERFIL: return !nuvem_trakt_cliente()[0] && !nuvem_simkl_cliente()[0];
+    default:         return ajRemovido(op);
+  }
+}
+#endif
 static int ajOpcaoDisponivel(int op) {
+#ifdef NV_SEM_CONTA
+  if (ajSoComConta(op)) return 0;
+#endif
   // These controls use active-profile stores rather than the edited value array.
   if (edPerfil && (ajFalhaBackend(op) || op == AJ_PROVEDORES_ESCOPO || op == AJ_FILTROS_FONTES ||
                    op == AJ_FALHA_PROVEDOR_ORDEM || op == AJ_FALHA_ADDON_ORDEM ||
@@ -3295,7 +3356,7 @@ int ajustes_cache_seek_mb(void) {
   return cacheSeekExiste() && v >= 0 && v < 4 ? MB[v] : 0;
 }
 int ajustes_icone_app(void) { return valor[AJ_ICONE_APP]; }
-int ajustes_logo_app(void) { int v = valor[AJ_LOGO_APP]; return v < 0 || v > 1 ? 0 : v; }
+int ajustes_logo_app(void) { int v = valor[AJ_LOGO_APP]; return NV_SO_NUVIO || v < 0 || v > 1 ? 0 : v; }
 int ajustes_abertura(void) { int v = valor[AJ_ABERTURA]; return v < 0 || v > 2 ? 0 : v; }
 // R4: estilo proprio da segunda legenda. -1 / 0 = segue a principal.
 int ajustes_legendas_todas(void) { return valor[AJ_LEG_MOSTRAR] == 1; }
@@ -3405,7 +3466,7 @@ int ajustes_p2p_usb(void) { return valor[AJ_P2P_DESTINO] == 1; }
 // Servidores pessoais: ligado E com HTTP estrito neste backend (o WGT nao tem:
 // jellyfin_disponivel() e 0 la). Fica FORA do #ifdef acima: dentro do #else ela
 // sumia do WASM e o link do .wgt falhava (app.c e descoberta.c a chamam).
-int ajustes_jellyfin_ligado(void) { return lig(AJ_JF_LIGADO) && jellyfin_disponivel(); }
+int ajustes_jellyfin_ligado(void) { return !NV_SEM_SERV && lig(AJ_JF_LIGADO) && jellyfin_disponivel(); }
 void ajustes_definir_p2p_ligado(int ligado) { int a = valor[AJ_P2P_LIGADO]; valor[AJ_P2P_LIGADO] = ligado ? 0 : 1; AJ_COM_ORIGEM(AJLOG_CENTRAL, gravar()); riscoNotar(AJ_P2P_LIGADO, a); }
 
 // Cor do ANEL DE FOCO. Ver TEMA_ACENTO: um tema aqui e so isto.
@@ -3736,9 +3797,13 @@ const char *ajustes_trailer_audio(void) {
 int   ajustes_trailer_fonte(void)     { int v = valor[AJ_TRAILER_FONTE]; return (v >= 0 && v < nValores(AJ_TRAILER_FONTE)) ? v : 0; }
 int  ajustes_envio_auto(void)         { return lig(AJ_ENVIO_AUTO); }
 int  ajustes_menu_explorar(void)      { return lig(AJ_MENU_EXPLORAR); }
-int  ajustes_menu_guia(void)          { return lig(AJ_MENU_GUIA); }
+int  ajustes_menu_guia(void)          { return !NV_SEM_TV && lig(AJ_MENU_GUIA); }
 int  ajustes_menu_agenda(void)        { return lig(AJ_MENU_AGENDA); }
-int  ajustes_menu_perfil(void)        { return lig(AJ_MENU_PERFIL); }
+// Sem conta a tela so tem o que mostrar com Trakt ou Simkl (a credencial do app).
+int  ajustes_menu_perfil(void) {
+  if (NV_LOCAL && !nuvem_trakt_cliente()[0] && !nuvem_simkl_cliente()[0]) return 0;
+  return lig(AJ_MENU_PERFIL);
+}
 int  ajustes_gpu_efeitos(void) { return valor[AJ_GPU_EFEITOS]; }
 int  ajustes_itens_fileira(void) {
   static const int N[] = { 12, 18, 24 };
@@ -3815,8 +3880,8 @@ int ajustes_dts_tpk_modo(void) {
 }
 int ajustes_dv_mkv(void)              { return lig(AJ_DV_MKV); }
 int ajustes_dv7(void) { return lig(AJ_DV7); }
-int ajustes_hist_conta(void)          { return lig(AJ_HIST_CONTA); }
-int ajustes_social(void)              { return lig(AJ_SOCIAL); }
+int ajustes_hist_conta(void)          { return !NV_LOCAL && lig(AJ_HIST_CONTA); }
+int ajustes_social(void)              { return !NV_LOCAL && lig(AJ_SOCIAL); }
 int ajustes_amigos_estilo(void)       { return valor[AJ_AMIGOS_ESTILO]; }
 // Espaco da Home em fracao do valor medido. Fora da faixa do NUM (arquivo torto)
 // volta para dentro dela; 0 (arquivo sem a chave) nao chega aqui: o padrao e 100.
@@ -4148,13 +4213,14 @@ static void fanartDefinir(const char *txt) {
   else dados_apagar("fanart.txt");
   fanartAplicar();
 }
-static const char *fanartMascarada(void) {
+static const char *chaveMascarada(const char *chave) {
   static char m[24];
-  size_t n = strlen(fanartChave);
+  size_t n = strlen(chave);
   if (!n) return i18n("Não configurado");
-  snprintf(m, sizeof m, "····%s", n > 4 ? fanartChave + n - 4 : "");
+  snprintf(m, sizeof m, "····%s", n > 4 ? chave + n - 4 : "");
   return m;
 }
+static const char *fanartMascarada(void) { return chaveMascarada(fanartChave); }
 
 // Somente a chave propria em seekr.txt, local e mascarada. Remover a chave
 // desliga o uso efetivo; os limites sao os do plano da pessoa no Seekr.
@@ -6714,6 +6780,9 @@ static void focarOpcao(int op);
 // D1: "Posicao do relogio" 238 pessoas, "Sincronia por audio" 157, "Zoom do
 // trailer" 86, P2P no .wgt 6), escondendo o aviso que importa.
 static int foraDestaPlataforma(int op) {
+#ifdef NV_SEM_CONTA
+  if (ajRemovido(op)) return 1;
+#endif
   // Os limites dos provedores sao editados dentro da folha de ordem.
   if (op >= AJ_FALHA_RD_LIMITE && op <= AJ_FALHA_AD_LIMITE) return 1;
   // Only the shared parent appears in the category; these editors are its children.
@@ -7191,6 +7260,9 @@ static const char *textoLeitura(int op) {
       return bufConta; }
   }
   if (op == AJ_FANART_CHAVE) return fanartMascarada();
+#ifdef NV_SEM_CONTA
+  if (op == AJ_TMDB_CHAVE) return chaveMascarada(desc_chave_tmdb_reserva());
+#endif
   if (op == AJ_SEEKR_CHAVE) return seekrMascarada();
   if (op == AJ_SEEKR_TESTAR) return skTesteTexto();
   if (op == AJ_SELOS_PACOTE_ADD) return spAddTexto();
@@ -8134,6 +8206,9 @@ static const char *ajudaOpcaoBase(int op) {
     case AJ_TMDB_COL: return "A aba de coleção/saga (as outras partes da franquia) na página do filme.";
     case AJ_TMDB_CW: return "Usa o TMDB para preencher os cartazes da fileira de retomada.";
     case AJ_MDB_LIGADO: return "O MDBList junta notas de várias fontes na página do título. Desligar esconde a fileira inteira.";
+#ifdef NV_SEM_CONTA
+    case AJ_TMDB_CHAVE: return NV_LOCAL_TXT_TMDB;
+#endif
     case AJ_MDB_CHAVE: return "A chave vem da sua conta Nuvio ou do arquivo do pacote. Não dá para digitar nesta TV.";
     case AJ_SEEKR_LIGADO: case AJ_SEEKR_CHAVE: return seekrAjuda(op);
     case AJ_SEEKR_FITA: return "Mostra o quadro anterior e o seguinte ao lado da miniatura, com o tempo de cada um. Deixa claro que há um quadro a cada 10 segundos.";
@@ -9954,6 +10029,16 @@ static void eventoTela(const SDL_Event *e) {
       if (a >= 0 && selospacote_da_tv(a)) { selospacote_remover(a); spResultado = -1; spEspelhar(); }
       return;
     }
+#ifdef NV_SEM_CONTA
+    if (focoOp == AJ_TMDB_CHAVE || focoOp == AJ_MDB_CHAVE) {   // como o fanart: a chave nao volta para o campo
+      int tmdb = focoOp == AJ_TMDB_CHAVE;
+      stCampo = focoOp;
+      teclado_abrir_com(tmdb ? NV_LOCAL_TXT_TMDB_R : "Chave do MDBList", "Chave de API da sua conta. Vazio apaga.",
+                        tmdb ? 40 : 79, tmdb ? "0123456789abcdef" : SEEKR_ALFA, NULL);
+      teclado_permitir_vazio(1);
+      return;
+    }
+#endif
     if (focoOp == AJ_FANART_CHAVE) {
       // A chave NUNCA volta para o campo (a modal fica na tela e a tela vira
       // foto); confirmar vazio esquece a que estava.
@@ -10091,6 +10176,14 @@ void ajustes_atualizar(float dt, Uint32 agora) {
       else if (stCampo == AJ_XTREAM_SENHA)    xtream_definir_senha(teclado_texto());
       else if (stCampo == PF_CAMPO) { if (pfDigitado(teclado_texto())) r = TECLADO_NADA; }
       else if (stCampo == AJ_FANART_CHAVE)    fanartDefinir(teclado_texto());
+#ifdef NV_SEM_CONTA
+      else if (stCampo == AJ_MDB_CHAVE)       extras_mdblist_local(teclado_texto());
+      else if (stCampo == AJ_TMDB_CHAVE) {
+        int ok = desc_tmdb_local(teclado_texto());
+        if (ok) desc_repetir_silencioso();   // elenco, ficha e fileiras do TMDB entram na proxima volta
+        uxNotificar(ok ? "Ajuste salvo nesta TV." : "Chave recusada");
+      }
+#endif
       else if (stCampo == AJ_SEEKR_CHAVE)     { seekrDefinir(teclado_texto()); atomic_store_explicit(&skTeste, 0, memory_order_release); }
       else if (stCampo == AJ_SELOS_PACOTE_ADD) spAdicionar(teclado_texto());
       else if (stCampo == AJ_URL_M3U_ADD || stCampo == AJ_URL_XMLTV_ADD)
@@ -10815,6 +10908,9 @@ static AjPreview familiaPreviaOpcao(int op) {
     case AJ_BAIXAR_REGISTRO:
 #endif
       return AJPV_ABOUT;
+#ifdef NV_SEM_CONTA
+    case AJ_TMDB_CHAVE:
+#endif
     case AJ_TMDB_LIGADO: case AJ_TMDB_IDIOMA: case AJ_TMDB_ARTE:
     case AJ_TMDB_BASICO: case AJ_TMDB_FICHA: case AJ_TMDB_DATAS:
     case AJ_TMDB_ELENCO: case AJ_TMDB_PROD: case AJ_TMDB_REDES:

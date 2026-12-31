@@ -8,6 +8,12 @@ static void pfTextos(char *kick, size_t nk, const char *tit[1], char *corpo, siz
   static char ed[96];
   corpo[0] = 0;
   snprintf(ed, sizeof ed, "%s", pfNome(ajustes_edicao_perfil()));
+  if (NV_UM_PERFIL && (pfTela == PF_MENU || pfTela == PF_CONFIRMA)) {   // semconta.h
+    snprintf(kick, nk, "%s", i18n("Ajustes"));
+    tit[0] = pfTela == PF_MENU ? NV_LOCAL_TXT_REST_T : i18n("Restaurar o padrão deste perfil?");
+    snprintf(corpo, nc, "%s", NV_LOCAL_TXT_REST_C);
+    return;
+  }
   switch (pfTela) {
     case PF_MENU:
       snprintf(kick, nk, "%s", ajustes_edicao_perfil() ? i18n("Editando outro perfil") : pfEhAdmin() ? i18n("Perfil · Administrador") : perfil_infantil_ativo() ? i18n("Perfil · Infantil") : i18n("Perfil"));

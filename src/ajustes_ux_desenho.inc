@@ -790,6 +790,9 @@ static int ajCusto(int op) {
     case AJ_FONTE_CONFERIR_VARIAS: case AJ_FONTE_PREPARAR: case AJ_FONTE_PRECARREGAR: case AJ_TRAILER_QUAL: case AJ_DET_TRAILER_AUTO:
       return 2;
     case AJ_SEEKR_LIGADO: return 2 | 4;
+#ifdef NV_SEM_CONTA
+    case AJ_TMDB_CHAVE:
+#endif
     case AJ_P2P_LIGADO: case AJ_FANART_CHAVE: case AJ_SEEKR_CHAVE: case AJ_MDB_CHAVE: case AJ_POSTER_CHAVE:
     case AJ_DEBRID_RD: case AJ_DEBRID_TB: case AJ_DEBRID_PM: case AJ_DEBRID_AD:
       return 4;
@@ -820,7 +823,7 @@ static const char *ajSelo(int op) {
 #endif
   if (op == AJ_LEG_SYNC_AUDIO) return "Android";
   if (uxAvancada(op)) return "Avançado";
-  if (!uxTemPadrao(op)) return NULL;
+  if (!uxTemPadrao(op) || NV_UM_PERFIL) return NULL;   // com um perfil so, o alcance nao diz nada
   return escopoDe(op) == ESC_TV ? "Esta TV" : "Este perfil";
 }
 static float ajLinhaH(int i) {
@@ -891,7 +894,7 @@ static void ajDesenharIndice(void) {
   }
   if (indRecorte) gfx_sem_recorte();
   // Rodape: quem esta usando (as preferencias "Conta/perfil" sao dele).
-  { const ContaPerfil *p = perfis_item_ativo();
+  if (!NV_UM_PERFIL) { const ContaPerfil *p = perfis_item_ativo();
     const char *nome = p && p->nome[0] ? p->nome : NULL;
     char ini[8], nb[80];
     float cy = ilha.y + ilha.h - 14.0f - 6.0f - 21.0f;

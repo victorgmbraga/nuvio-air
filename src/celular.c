@@ -1,6 +1,7 @@
 // Ver celular.h para o porque e as regras de seguranca.
 #include "celular.h"
 #include "posterprov.h"
+#include "semconta.h"
 #include <string.h>
 
 #ifdef __EMSCRIPTEN__
@@ -184,7 +185,11 @@ static void escapar(char *dst, size_t n, const char *s) {
   "display:flex;align-items:center;justify-content:center;margin:0 0 22px}" \
   ".v h1{margin:0}</style>"
 
+#if NV_SO_NUVIO
+#define CEL_MARCA "<div class=k>NUVIO</div>"
+#else
 #define CEL_MARCA "<div class=k>NUVIO LEGACY</div>"
+#endif
 
 // A cor de realce da TV como variaveis CSS: --a (cor), --at (tinta do rotulo
 // sobre ela: preto ou branco pela luminancia) e --l (a luz do canto).

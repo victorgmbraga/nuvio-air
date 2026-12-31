@@ -1,4 +1,5 @@
 #include "iptvfontes.h"
+#include "semconta.h"
 #include "dados.h"
 #include "perfis.h"
 #include "perfisessao.h"
@@ -118,11 +119,13 @@ static void carregar(void) {
   if(nContas!=antes)gravar();
 }
 int iptv_contas(IptvConta *out, int max) {
+  if (NV_SEM_TV) return 0;   // semconta.h
   pthread_mutex_lock(&trava); carregar(); int n = nContas;
   if (out && max > 0) { if (n > max) n = max; memcpy(out, contas, sizeof *out * (size_t)n); }
   pthread_mutex_unlock(&trava); return n;
 }
 int iptv_conta_selecionada(IptvConta *out) {
+  if (NV_SEM_TV) return 0;
   pthread_mutex_lock(&trava); carregar(); int ok = nContas > 0;
   if (ok && out) *out = contas[selecionada];
   pthread_mutex_unlock(&trava); return ok;

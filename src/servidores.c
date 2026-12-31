@@ -1,13 +1,16 @@
 #include "servidores.h"
+#include "semconta.h"
 #include "ajustes.h"
 #include <string.h>
 
 void servidores_carregar(void) {
+  if (NV_SEM_SERV) return;   // semconta.h
   jellyfin_carregar();
   emby_carregar();
   plex_carregar();
 }
 void servidores_perfil_trocou(void) {
+  if (NV_SEM_SERV) return;
   jellyfin_perfil_trocou();
   emby_perfil_trocou();
   plex_perfil_trocou();
@@ -17,7 +20,7 @@ void servidores_esquecer_todos(void) {
   emby_esquecer_todos();
   plex_esquecer_todos();
 }
-int servidores_conectado(void) { return jellyfin_conectado() || emby_conectado() || plex_conectado(); }
+int servidores_conectado(void) { return !NV_SEM_SERV && (jellyfin_conectado() || emby_conectado() || plex_conectado()); }
 
 unsigned servidores_fileiras_versao(void) {
   return jellyfin_fileiras_versao() * 3u + emby_fileiras_versao() * 7u + plex_fileiras_versao() * 13u;
@@ -77,6 +80,7 @@ void servidores_reproducao_fim(const char *url, double posSeg, double durSeg) {
 }
 
 int servidores_passo(void) {
+  if (NV_SEM_SERV) return 0;
   static int ligado = -1;
   static unsigned versao;
   int lig = ajustes_jellyfin_ligado(), refazer = 0;

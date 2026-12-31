@@ -51,6 +51,8 @@ int  extras_mdblist_tem_chave(void);
 // art/mdblist.txt (que esta ate com modo 0600), o pacote distribui a chave de
 // quem o montou.
 void extras_definir_chave(const char *chave);
+// Build sem conta (semconta.h): a chave digitada nesta TV, gravada. "" apaga.
+void extras_mdblist_local(const char *chave);
 
 // Nota da fonte, CRUA multiplicada por 10 (o imdb vem com uma casa decimal e
 // precisa caber em inteiro). 0 = nao ha. Divida por 10 e use

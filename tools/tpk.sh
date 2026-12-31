@@ -26,6 +26,16 @@
 # -canary-gpu-<efeitos|720p>. Sem a variavel e o caminho da release: nivel
 # ADAPTATIVO (mede a home e desce sozinho so se a GPU nao der conta).
 #
+# INSTALAR AO LADO DO APP NORMAL (build de teste): outro identificador e outro
+# nome no menu da TV, so no manifesto gerado; o versionado nao muda.
+#
+#   NUVIO_TPK_ID=NuvioTST01.NuvioTeste NUVIO_TPK_NOME="Nuvio Teste" bash tools/tpk.sh
+#
+# SEM CONTA NUVIO: NUVIO_TPK_SEM_CONTA=1 (-DNV_SEM_CONTA, src/semconta.h) troca o
+# login por um usuario local. Addons, vistos, lista e chaves ficam nesta TV e se
+# editam nela; nada depende de local.properties. A auto-atualizacao sai, porque o
+# release oficial traria o login de volta.
+#
 # Primeira vez: dependencias estaticas (SDL2 com video dummy, SDL2_image com
 # stb, SDL2_ttf com freetype embutido) em ~/.cache/nuvio-tpk/prefix, feitas por
 # tools/tpk/deps.sh na imagem tools/tpk/Dockerfile.
@@ -56,6 +66,14 @@ mkdir -p "$SAIDA" "$CACHE"
 # old SDK through NuGet (Tizen.NET.Sdk) and need NO workload at all.
 PACOTES="${NV_TPK_PACOTES:-NuvioTpk40 NuvioTpk60 NuvioTpk65 NuvioTpk}"
 
+# Dez letras/numeros, ponto, nome: o formato que a TV aceita. Vai para um sed.
+if [ -n "${NUVIO_TPK_ID:-}" ] && ! [[ "$NUVIO_TPK_ID" =~ ^[A-Za-z0-9]{10}\.[A-Za-z0-9]+$ ]]; then
+  echo "NUVIO_TPK_ID=$NUVIO_TPK_ID: use 10 letras/numeros, ponto e nome (NuvioTST01.NuvioTeste)" >&2; exit 1
+fi
+if ! [[ "${NUVIO_TPK_NOME:-}" =~ ^[A-Za-z0-9\ ._-]*$ ]]; then
+  echo "NUVIO_TPK_NOME: so letras, numeros, espaco, ponto, _ e -" >&2; exit 1
+fi
+
 CANARIO=""
 case "${NV_TPK_NIVEL:-}" in
   "") ;;
@@ -66,6 +84,11 @@ esac
 if [ -n "$CANARIO" ]; then
   NUVIO_EXTRA_CFLAGS="${NUVIO_EXTRA_CFLAGS:-} -DNV_TPK_NIVEL_FORCADO=$NV_TPK_NIVEL"
   echo "[canario] nivel de GPU forcado em $NV_TPK_NIVEL ($CANARIO)"
+fi
+
+if [ "${NUVIO_TPK_SEM_CONTA:-}" = 1 ]; then
+  NUVIO_EXTRA_CFLAGS="${NUVIO_EXTRA_CFLAGS:-} -DNV_SEM_CONTA"
+  echo "[sem conta] usuario local, sem login e sem auto-atualizacao"
 fi
 
 tpk_sdk
@@ -293,11 +316,26 @@ for p in $PACOTES; do
   fi
   # Clipe mudo do canario de audio (#137, Video.PrimeAudio); so o host 6+ usa.
   [ "$p" = NuvioTpk40 ] || cp tizen-tpk/silencio.mp4 "$H/res/"
-  cp deploy/app/tizen/icon.png "$H/shared/res/$p.png"
+  # A build de semconta.h se chama so "Nuvio": icone de tools/marca_so_nuvio.py.
+  # O nome leva o resumo da imagem: a TV guarda o icone pelo nome do arquivo e
+  # continuaria mostrando o antigo ("Legacy") ao instalar por cima.
+  ICONE=icon.png; ICONE_PKG="$p.png"
+  if [ "${NUVIO_TPK_SEM_CONTA:-}" = 1 ]; then
+    ICONE=icon-nuvio.png
+    ICONE_PKG="nuvio-$(cksum < "deploy/app/tizen/$ICONE" | cut -d' ' -f1).png"
+  fi
+  rm -f "$H/shared/res/"*.png
+  cp "deploy/app/tizen/$ICONE" "$H/shared/res/$ICONE_PKG"
   # Manifesto gerado fora da arvore versionada, tambem em falhas/interrupcoes.
   mkdir -p "$SAIDA/manifests/$p"
   MAN="$RAIZ/$SAIDA/manifests/$p/tizen-manifest.xml"
-  sed "s/ version=\"[^\"]*\">/ version=\"$VER\">/" "$H/tizen-manifest.xml" > "$MAN"
+  sed -e "s/ version=\"[^\"]*\">/ version=\"$VER\">/" -e "s|<icon>[^<]*</icon>|<icon>$ICONE_PKG</icon>|" \
+    "$H/tizen-manifest.xml" > "$MAN"
+  if [ -n "${NUVIO_TPK_ID:-}" ]; then
+    sed -i.bak -e "s/ package=\"[^\"]*\"/ package=\"$NUVIO_TPK_ID\"/" -e "s/ appid=\"[^\"]*\"/ appid=\"$NUVIO_TPK_ID\"/" \
+      -e "s|<label>[^<]*</label>|<label>${NUVIO_TPK_NOME:-Nuvio Teste}</label>|" "$MAN"
+    rm -f "$MAN.bak"
+  fi
   FLAG_TEXTO=""
   if [ "${NUVIO_TPK_TEXTO:-}" = 1 ] && [ "$p" != NuvioTpk40 ]; then
     sed -i.bak "s|<privilege>http://tizen.org/privilege/internet</privilege>|&<privilege>http://tizen.org/privilege/recorder</privilege>|" "$MAN"

@@ -38,6 +38,7 @@
 #define NV_CONTAPEND_H
 
 #include "vistoep.h"
+#include "contalib.h"
 
 #define CONTAPEND_MAX 4000
 
@@ -106,5 +107,11 @@ void contapend_esquecer(void);       // logout: larga a memoria, arquivo fica
 void contapend_relogio(long long (*f)(void));
 void contapend_sem_fio(int sim);
 long long contapend_agora_ms(void);
+
+// Build sem conta (semconta.h): os vistos deste perfil que o jornal guarda, no
+// formato que semeia o "A seguir". Devolve quantos; `*saida` (malloc) e do chamador.
+int contapend_vistos_locais(ContaVisto **saida);
+// Sobe a cada gravacao do jornal: quem deriva algo dele sabe que mudou.
+unsigned contapend_revisao(void);
 
 #endif

@@ -57,6 +57,7 @@ void servidores_esquecer_todos(void);   // servidores.c: wipe every profile's to
 #include <stdint.h>
 #include <string.h>
 #include <pthread.h>
+#include "semconta.h"
 #include <dirent.h>
 #include <errno.h>
 #include <sys/stat.h>
@@ -569,6 +570,27 @@ static int addonsAplicar(void) {
 }
 static char addonsRestauradosUsuario[80];
 static int addonsRestauradosPerfil;
+
+// SEM CONTA (semconta.h): a lista desta TV e a unica que existe. Vai inteira para
+// a mesma copia que a build normal usa para abrir antes da rede, a cada mudanca.
+void sync_addons_locais_gravar(void) {
+  static AddonRemoto lista[SY_ADD_MAX];   // so o fio principal
+  int dono = addons_perfil_da_lista();
+  if (!NV_LOCAL || (dono && dono != perfis_ativo())) return;
+  addonsGuardar(CC_ADDONS_APLICADOS, lista, addons_exportar(lista, SY_ADD_MAX),
+                perfis_ativo_addons(), sessao_usuario(), contacache_geracao());
+}
+
+// Primeira abertura: catalogo e legendas publicos, para a Home nao nascer vazia.
+// Sao addons como os outros; quem remover nao os ve voltar (a copia ja existe).
+static void addonsIniciais(void) {
+  static const AddonRemoto INICIAIS[] = {
+    { "Cinemeta", "https://v3-cinemeta.strem.io/manifest.json", 1 },
+    { "OpenSubtitles v3", "https://opensubtitles-v3.strem.io/manifest.json", 1 },
+  };
+  addons_definir_lista(INICIAIS, (int)(sizeof INICIAIS / sizeof *INICIAIS));
+  sync_addons_locais_gravar();
+}
 static void addonsRestaurar(void) {
   int perfil = perfis_ativo_addons();
   char *c;
@@ -581,6 +603,9 @@ static void addonsRestaurar(void) {
     if (!addonsListaIgual(local, n, guardados, k)) addons_definir_lista(guardados, k);
     addons_marcar_da_conta(perfis_ativo());
     free(c);
+  } else if (NV_LOCAL) {
+    addonsIniciais();
+    addons_marcar_da_conta(perfis_ativo());
   }
   snprintf(addonsRestauradosUsuario, sizeof addonsRestauradosUsuario, "%s", sessao_usuario());
   addonsRestauradosPerfil = perfil;
@@ -1508,6 +1533,23 @@ static int manualPedido, manualRodando, manualResultado, manualAdd, manualRem, m
 static AddonRemoto manualAntes[SY_ADD_MAX];
 static int manualAntesN;
 
+// O FIM DE UM CICLO QUE NAO EXISTIU: sem conta nao ha pull, e quem espera por ele
+// (a primeira volta da descoberta, a Home vazia, os ajustes protegidos) recebe o
+// mesmo sinal que o ultimo passo de sync_passo daria.
+static void concluirSemConta(void) {
+  int perfil = perfis_ativo();
+  aplicarAjustes = 0;
+  __atomic_store_n(&ajustesRestaurando, 0, __ATOMIC_RELEASE);
+  contapend_aplicar_local();
+  perfilAplicado = perfil;
+  PRONTO_PUBLICAR(estruturaSessaoAplicada, nv_perfil_sessao_ler());
+  PRONTO_PUBLICAR(estruturaPerfilAplicado, perfil);
+  PRONTO_PUBLICAR(estruturaAplicada, 1);
+  resumoFixo("Nesta TV");
+  estado = SYNC_PRONTO;
+  if (!ultimoOk) ultimoOk = 1;
+}
+
 void sync_iniciar(void) {
   plugins_perfil_mudou();   // conta/perfil novos: estado e geracao dos plugins
   colfileiras_contexto();
@@ -1522,6 +1564,7 @@ void sync_iniciar(void) {
   // staging buffers. Restore them even while an old sync drains or backs off.
   addonsRestaurar();
   desc_sessao_preparada();
+  if (NV_LOCAL) { concluirSemConta(); return; }
   // PEDIDO COM O FIO VIVO NAO SE PERDE. Voltar calado deixava um buraco: o
   // fio que estava no ar pode ser justamente o interrompido pela pergunta de
   // perfil, e ai o ciclo completo do perfil escolhido so partia com
@@ -1558,6 +1601,15 @@ void sync_iniciar(void) {
 // com o decodificador, e um engasgo de imagem custa mais que 5 minutos de
 // atraso no progresso.
 int sync_periodico(unsigned agoraMs) {
+  if (NV_LOCAL) {
+    // Sem ciclo de rede; so o "A seguir" acompanha o que foi marcado aqui.
+    static unsigned vista;
+    unsigned rev = contapend_revisao();
+    if (rev == vista) return 0;
+    vista = rev;
+    desc_refazer_continuar();
+    return 1;
+  }
   if (!sessao_logada() || fioVivo) return 0;
   if (nuvem_freio_ativo()) return 0;
   // Sem nenhum ciclo bem-sucedido ainda, quem manda e quem chamou sync_iniciar
@@ -1638,6 +1690,7 @@ static int aplicarEstruturaDaConta(int medir) {
 
 void sync_passo(unsigned agoraMs) {
   if (sessao_logada()) desc_sessao_passo();
+  if (NV_LOCAL && addons_nome_aprendido()) sync_addons_locais_gravar();
   // Consome apenas uma resposta da conta/perfil que a pediu. A rede segue no
   // mesmo fio de sempre; uma colecao lenta nao segura o progresso recebido.
   if (PRONTO_LER(progressoCedo)) {
@@ -1997,7 +2050,7 @@ long sync_copia_quando(void)  { return copiaQuando; }
 int  sync_addons_fora(void)   { return foraHttp ? addonsFora : 0; }
 SyncEstado  sync_estado(void)      { return estado; }
 int sync_manual_addons(void) {
-  if (!sessao_logada()) return 0;
+  if (NV_LOCAL || !sessao_logada()) return 0;
   if (manualPedido) return 1;   // ja ha um pedido no ar: o botao nao empilha outro
   if (nuvem_freio_ativo()) { manualResultado = 3; return 1; }
   manualAntesN = addons_exportar(manualAntes, SY_ADD_MAX);
@@ -2082,6 +2135,7 @@ void sync_sujar_addons(const char *url) {
   int perfil = perfis_ativo(), perfilAddons = perfis_ativo_addons();
   unsigned geracao = contacache_geracao();
   if (!url || !sessao_logada()) return;
+  if (NV_LOCAL) { sync_addons_locais_gravar(); return; }
   // A list left in memory by another profile is not this profile's state.
   int donoLista = addons_perfil_da_lista();
   if (donoLista && donoLista != perfil) return;
@@ -2153,6 +2207,7 @@ static void credGravarDisco(void) {
 
 static int credJaRecusada(const char *provider) {
   int i, r = 0;
+  if (NV_LOCAL) return 1;   // Trakt/Simkl ficam vinculados so nesta TV
   pthread_mutex_lock(&credTrava);
   credLerDisco();
   for (i = 0; i < nCredRecusadas && !r; i++)

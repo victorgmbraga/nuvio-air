@@ -21,6 +21,7 @@
 #include "cwordem.h"
 #include "js.h"
 #include "metaep.h"
+#include "semconta.h"
 #include "recomenda.h"
 #include "trakt.h"
 #include "simkl.h"
@@ -176,10 +177,39 @@ void desc_tmdb_definir(const char *chave) {
   fflush(stdout);
 }
 
+// BUILD SEM CONTA (semconta.h): a chave digitada em Ajustes. Vale como a do
+// pacote, senao desc_abrir_sessao a jogaria fora na troca de perfil. So a v3
+// (32 hexadecimais), pelo motivo de cima.
+static int tmdbLocalAplicar(const char *t) {
+  char nova[64];
+  size_t k = 0;
+  for (; *t && k + 1 < sizeof nova; t++)
+    if ((*t >= '0' && *t <= '9') || (*t >= 'a' && *t <= 'f')) nova[k++] = *t;
+  nova[k] = 0;
+  if (k && k != 32) return 0;
+  snprintf(tmdbChave, sizeof tmdbChave, "%s", nova);
+  snprintf(tmdbChavePacote, sizeof tmdbChavePacote, "%s", nova);
+  return 1;
+}
+#ifdef NV_SEM_CONTA
+int desc_tmdb_local(const char *chave) {
+  if (!tmdbLocalAplicar(chave ? chave : "")) return 0;
+  if (tmdbChave[0]) dados_gravar(NV_LOCAL_TMDB, tmdbChave);
+  else dados_apagar(NV_LOCAL_TMDB);
+  return 1;
+}
+#endif
+
 void desc_tmdb(const char *dirArte) {
   char caminho[600];
   FILE *f;
   snprintf(dirArteDesc, sizeof dirArteDesc, "%s", dirArte ? dirArte : ".");
+  if (NV_LOCAL) {
+    char *t = dados_ler(NV_LOCAL_TMDB);
+    int ok = t && tmdbLocalAplicar(t);
+    free(t);
+    if (ok) { printf("[desc] tmdb: chave desta TV\n"); return; }
+  }
   // Chave DO PACOTE, como o web faz (TMDB_API_KEY do local.properties vira
   // config.js no build). Sem ela, quem nao gravou chave propria na conta ficava
   // sem elenco, ficha, colecao e notas — e quase ninguem grava. A da conta,
@@ -1323,6 +1353,11 @@ static int ehCanal(const char *tipo) {
   for (i = 0; i < (int)(sizeof tipos / sizeof tipos[0]); i++)
     if (!strcasecmp(tipo, tipos[i])) return 1;
   return 0;
+}
+// Catalogo de TV ao vivo (canal ou evento esportivo) na build que nao tem TV
+// (semconta.h): nao vira fileira, nem alvo de busca, nem ocupa vaga da cota.
+static int catalogoFora(const char *tipo) {
+  return NV_SEM_TV && (ehCanal(tipo) || !strcasecmp(tipo, "event") || !strcasecmp(tipo, "events"));
 }
 static const char *rotuloTipoSing(const char *tipo) {
   if (ehCanal(tipo)) return "Canal";
@@ -2525,7 +2560,7 @@ static char *escolherPelaCota(const char *corpo, const char *fim,
     js_texto_raiz_em(p, f, "type", tipo, sizeof tipo);
     js_texto_raiz_em(p, f, "id", id, sizeof id);
     js_texto_raiz_em(p, f, "name", nome, sizeof nome);
-    if (tipo[0] && id[0] && !exigeBusca(p, f)) {
+    if (tipo[0] && id[0] && !catalogoFora(tipo) && !exigeBusca(p, f)) {
       if (n >= cap) {
         CotaPrio *novo;
         cap = cap ? cap * 2 : 64;
@@ -2643,7 +2678,7 @@ static int lerManifesto(int iAddon, const char *base, Decl *saida, int max,
     js_texto_raiz_em(p, f, "name", nome, sizeof nome);
     // Sem tipo ou sem id nao da para montar a URL do catalogo; e um catalogo
     // que nao responde e pior que uma fileira a menos.
-    if (tipo[0] && id[0]) {
+    if (tipo[0] && id[0] && !catalogoFora(tipo)) {
       Decl local, *d;
       int exige = exigeBusca(p, f), guardar = 0;
       registrarNomeCatalogo(base, tipo, id, nome);

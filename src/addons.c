@@ -1,4 +1,5 @@
 #include "addons.h"
+#include "semconta.h"
 #include "plugins.h"
 #include "idbase.h"
 #include "armids.h"
@@ -478,6 +479,8 @@ static int carregarSemTrava(const char *dirArte) {
   // A linha e nome<TAB>url<TAB>colunas: a URL inteira mais folga para o resto.
   char caminho[600], linha[NV_ADDON_URL_MAX + 256];
   FILE *f;
+  // A lista desta TV ja foi restaurada por sync_iniciar e e a que vale.
+  if (NV_LOCAL && addons_perfil_da_lista()) return nAddon;
   addons_marcar_da_conta(0);
   snprintf(caminho, sizeof caminho, "%s/addons.txt", dirArte ? dirArte : ".");
   f = fopen(caminho, "r");
@@ -1767,6 +1770,7 @@ int addons_base_desligada(const char *base) {
 int addons_sondado(int i) { return (i >= 0 && i < nAddon) ? addon[i].sondado : 0; }
 int addons_catalogos_canal(int i, AddCatCanal *saida, int max) {
   int k;
+  if (NV_SEM_TV) return 0;   // semconta.h
   if (i < 0 || i >= nAddon || !addon[i].canalLido) return -1;
   for (k = 0; k < addon[i].nCanal && k < max; k++) saida[k] = addon[i].canal[k];
   return k;
@@ -1859,6 +1863,21 @@ static int adicionarSemTrava(const char *nome, const char *urlManifest) {
     printf("[addons] instalado pelo guia: %s (%s)\n",
            addon[nAddon - 1].nome, rede_url_publica(nova, seg, sizeof seg)); }
   fflush(stdout);
+  return 1;
+}
+
+static int removerSemTrava(int i) {
+  char base[NV_ADDON_URL_MAX];
+  addons_lista_travar();
+  if (i < 0 || i >= nAddon) { addons_lista_destravar(); return 0; }
+  snprintf(base, sizeof base, "%s", addon[i].base);
+  printf("[addons] %s: removido\n", addon[i].nome);
+  fflush(stdout);
+  memmove(&addon[i], &addon[i + 1], sizeof *addon * (size_t)(nAddon - i - 1));
+  nAddon--;
+  memset(&addon[nAddon], 0, sizeof *addon);
+  listaMudou();
+  wsenvio_podar_addon(base);
   return 1;
 }
 
@@ -2021,8 +2040,22 @@ int addons_watchstate(int i, WsDecl *out) {
   return 1;
 }
 
+// Sem conta ninguem deu nome ao addon: ele entra com o host da URL e o manifesto
+// diz o nome de verdade. A descoberta e a sonda chamam isto de outros fios.
+static int nomeAprendido;
+static void nomeDoManifesto(int i, const char *corpo) {
+  char nome[sizeof addon[i].nome];
+  if (!corpo || !js_texto_raiz(corpo, "name", nome, sizeof nome) || !nome[0] ||
+      !strcmp(nome, addon[i].nome)) return;
+  snprintf(addon[i].nome, sizeof addon[i].nome, "%s", nome);
+  __atomic_store_n(&nomeAprendido, 1, __ATOMIC_RELEASE);
+}
+int addons_sem_resposta(int i) { return i >= 0 && i < nAddon && !addon[i].id[0] && addon[i].identidadeFalhou; }
+int addons_nome_aprendido(void) { return __atomic_exchange_n(&nomeAprendido, 0, __ATOMIC_ACQ_REL); }
+
 static int identidadeDoManifesto(int i, const char *corpo) {
   char id[sizeof addon[i].id];
+  if (NV_LOCAL) nomeDoManifesto(i, corpo);
   if (corpo && js_texto_raiz(corpo, "id", id, sizeof id) && id[0]) {
     snprintf(addon[i].id, sizeof addon[i].id, "%s", id);
     addon[i].identidadeFalhou = 0;
@@ -4118,6 +4151,16 @@ int addons_adicionar(const char *nome, const char *urlManifest) {
   pthread_mutex_lock(&addonTrava);
   r = adicionarSemTrava(nome, urlManifest);
   pthread_mutex_unlock(&addonTrava);
+  if (NV_LOCAL && r) sync_addons_locais_gravar();
+  return r;
+}
+
+int addons_remover(int i) {
+  int r;
+  pthread_mutex_lock(&addonTrava);
+  r = removerSemTrava(i);
+  pthread_mutex_unlock(&addonTrava);
+  if (NV_LOCAL && r) sync_addons_locais_gravar();
   return r;
 }
 

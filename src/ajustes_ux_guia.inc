@@ -159,6 +159,7 @@ static const char *guiaIcTela(int t) {
 }
 
 static void guiaAbrir(int daNov) {
+  if (NV_SEM_GUIA) return;   // semconta.h
   guiaAberto = 1;
   guiaExemplo = 0;
   memset(&gv, 0, sizeof gv);

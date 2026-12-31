@@ -1,0 +1,63 @@
+// BUILD SEM CONTA NUVIO (NUVIO_TPK_SEM_CONTA=1 em tools/tpk.sh -> -DNV_SEM_CONTA).
+//
+// O app inteiro pergunta "ha sessao?" antes de gravar por perfil, mostrar a ilha,
+// os lembretes ou a fila de vistos. Em vez de abrir um atalho em cada tela, esta
+// build tem uma sessao FIXA (sessao.c): um usuario local, sem token e sem
+// servidor. O que a conta guardaria fica em disco nesta TV:
+//   addons   contacache CC_ADDONS_APLICADOS (sync.c), editados em addonsui.c
+//   vistos   jornal contapend, que tambem semeia o "A seguir"
+//   lista    salvos-p<N>.txt, como sempre foi
+//   chaves   TMDB e MDBList digitadas em Ajustes
+//
+// NV_LOCAL e constante de compilacao: na build normal os desvios somem.
+#ifndef NV_SEMCONTA_H
+#define NV_SEMCONTA_H
+
+#ifdef NV_SEM_CONTA
+#define NV_LOCAL 1
+#else
+#define NV_LOCAL 0
+#endif
+
+// O QUE ESTA BUILD NAO TEM. O codigo continua no repositorio (e nas outras
+// builds), mas aqui nao aparece em tela nenhuma, nao le credencial, nao abre fio e
+// nao faz pedido de rede. Cada um corta na PORTA do modulo:
+//   NV_SEM_TV      Guia, contas de IPTV, programacao, lembretes e canais de addon
+//   NV_SEM_SERV    Jellyfin, Emby e Plex
+//   NV_UM_PERFIL   sempre o perfil 1 (os arquivos -p1), sem escolha nem troca
+#define NV_SEM_TV     NV_LOCAL
+#define NV_SEM_SERV   NV_LOCAL
+#define NV_UM_PERFIL  NV_LOCAL
+
+// O NOME E A MARCA sao so "Nuvio". As artes (nuvio-marca.png, nuvio-horizontal.png e o
+// icone da TV) saem de tools/marca_so_nuvio.py; o logo Classico, que so existe com
+// "Legacy" desenhado, nao aparece.
+#define NV_SO_NUVIO   NV_LOCAL
+
+// SEM GUIA DE USO E SEM BOAS-VINDAS: o app abre direto na Home. Nenhum cartao de
+// "primeira vez" (o tour da 2.0, os explicadores e as dicas do controle, que se
+// abriam sozinhos) entra em cena, e o Guia de uso sai de Ajustes com os dois cartoes
+// que levavam a ele. Os avisos que nao apresentam nada (versao nova, lembrete, queda
+// do app) seguem.
+#define NV_SEM_GUIA   NV_LOCAL
+
+// Textos novos, de telas que so esta build tem. As frases que falavam da conta sao
+// trocadas em i18n() (semconta_textos.h).
+#define NV_LOCAL_TXT_NOVO   "Cole o link do manifest.json do addon. Com \"Digitar pelo celular\" dá para colar vários de uma vez, separados por espaço."
+#define NV_LOCAL_TXT_TMDB   "Sua chave da API do TMDB (v3), gratuita em themoviedb.org/settings/api. Traz elenco com foto, ficha, coleções e recomendações. Fica só nesta TV e aparece mascarada."
+
+#define NV_LOCAL_TXT_TMDB_R "Chave do TMDB"
+
+#define NV_LOCAL_TXT_MARCA  "Nuvio"
+
+// A pilula "Restaurar padrao" de Ajustes, no lugar da folha de perfil.
+#define NV_LOCAL_TXT_REST   "Volta aparência, player, home e legendas ao padrão de fábrica."
+#define NV_LOCAL_TXT_REST_T "Restaurar os ajustes"
+#define NV_LOCAL_TXT_REST_C "Aparência, player, home e legendas voltam ao padrão de fábrica. Addons, chaves, listas, o que você assistiu e os ajustes desta TV (4K, memória, idioma) não mudam."
+#define NV_LOCAL_TXT_SEMSRV "Nenhum serviço conectado"
+
+#define NV_LOCAL_USUARIO "local"
+#define NV_LOCAL_TMDB    "chave-tmdb.txt"
+#define NV_LOCAL_MDBLIST "chave-mdblist.txt"
+
+#endif

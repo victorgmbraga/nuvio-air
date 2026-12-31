@@ -304,6 +304,13 @@ int  addons_alternar(int i);          // devolve o estado NOVO
 // 0 = lista cheia, ja instalado ou URL que nao cabe (addonurl.h). #360 mao
 // unica: o acrescimo vale so nesta TV; o proximo pull traz a conta por cima.
 int  addons_adicionar(const char *nome, const char *urlManifest);
+// Tira o addon `i` da lista desta TV. So a build sem conta (semconta.h) oferece
+// isto: na normal o proximo pull da conta o traria de volta. 1 se saiu.
+int  addons_remover(int i);
+// 1 (uma vez) quando um manifesto trocou o nome provisorio de um addon pelo dele.
+int  addons_nome_aprendido(void);
+// 1 quando a ultima leitura do manifesto falhou e o addon nunca se identificou.
+int  addons_sem_resposta(int i);
 // O addon fornece este recurso? Ate a sonda responder e uma suposicao
 // otimista; addons_sondado() diz qual dos dois casos e.
 int  addons_fornece(int i, int oque);

@@ -256,7 +256,7 @@ static void ajDesenharInspetor(void) {
       const char *tec = rotuloTecnico(op);
       uxValorTexto(op, uxValorPadrao(op), padrao, sizeof padrao);
       y += 26.0f;
-      y += aj2Meta(i18n("Vale para"), i18n(uxEscopo(op)), x, y, w, 1);
+      if (!NV_UM_PERFIL) y += aj2Meta(i18n("Vale para"), i18n(uxEscopo(op)), x, y, w, 1);
       y += aj2MetaRecomendado(padrao, x, y, w, 1);
       if (ajCusto(op) && y + 57.0f <= fim + 20.0f) y += aj2MetaCusto(op, x, y, w, 1);
       if (tec && y + 57.0f <= fim + 20.0f) y += aj2Meta(i18n("Nome técnico"), i18n(tec), x, y, w, 1);
@@ -1340,7 +1340,7 @@ static void aj2InspetorDiferencas(void) {
       y += 34; }
     y += ajBloco(TXT_V2_A3TIT, rotuloOpcao(op), x, y, w, 56, 1, 2) + 10;
     y += ajBloco(TXT_V2_24, uxResumo(op), x, y, w, 32.0f, 0.68f, 3) + 18;
-    y += aj2Meta(i18n("Vale para"), i18n(uxEscopo(op)), x, y, w, 1);
+    if (!NV_UM_PERFIL) y += aj2Meta(i18n("Vale para"), i18n(uxEscopo(op)), x, y, w, 1);
     { const char *b = uxBloco(op);
       char sb[200];
       if (b[0]) snprintf(sb, sizeof sb, "%s › %s", i18n(uxCaminho(op)), i18n(b));
@@ -1483,6 +1483,8 @@ static void ajDesenharTela(void) {
 // inspetor com o que o manifesto declara.
 static const char *ajAddonFornece(int i) {
   static char b[96];
+  if (NV_LOCAL && addonsui_armado() == i) return i18n("OK de novo para remover");
+  if (NV_LOCAL && addons_sem_resposta(i)) return i18n("Addon demorou ou não respondeu");
   if (!addons_sondado(i)) return i18n("conferindo o manifesto…");
   b[0] = 0;
   if (addons_fornece(i, ADD_CATALOGO)) strcat(b, i18n("Catálogo"));
@@ -1641,20 +1643,28 @@ static void ajDesenharAddons(int foco) {
   snprintf(val, sizeof val, i18n("%d de %d"), lig, n);
   snprintf(sub, sizeof sub, "%s", n ? i18n(live ? "TV ao vivo" : "Ligados nesta TV") : i18n("Nenhum addon nesta conta."));
   ajSubCabecalho("aj_puzzle", "Fontes e addons", live ? "TV ao vivo" : "Addons", n ? val : "", sub);
-  if (foco > (live ? n - 1 : n + 1)) foco = live ? n - 1 : n + 1;
+  int ultimo = live ? n - 1 : NV_SEM_TV ? n : n + 1;   // semconta.h: sem a linha "TV ao vivo"
+  if (foco > ultimo) foco = ultimo;
   if (foco < 0) foco = 0;
   { static char apoio[128][96];
     for (i = 0; i < n; i++) {
       snprintf(apoio[i], sizeof apoio[i], "%s", ajAddonFornece(i));   // ajAddonFornece devolve um buffer so
       L[i] = (AjSubLinha){ addons_nome(i), apoio[i], NULL, live ? addonsui_addon_ao_vivo(i) : addons_ativo(i), 0, 0 };
     } }
-  L[n] = (AjSubLinha){ "Sincronizar addons", ajSyncAddonsApoio(), "aj_rotate-cw", -1, 0, 1 };
+  L[n] = NV_LOCAL ? (AjSubLinha){ "Adicionar por URL…", "Digite a URL do manifest.json", "aj_plus", -1, 0, 1 }
+                  : (AjSubLinha){ "Sincronizar addons", ajSyncAddonsApoio(), "aj_rotate-cw", -1, 0, 1 };
   L[n + 1] = (AjSubLinha){ "TV ao vivo", "Os addons selecionados ignoram os filtros de fontes.", "aj_tv-minimal-play", -1, 0, 1 };
   { AjDica d[3] = { { "OK", !live && foco == n ? "Sincronizar addons" : "Mudar" }, { "↑ ↓", "Navegar" }, { "Voltar", "Fontes e addons" } };
-    ajSubLista(L, live ? n : n + 2, foco, d, 3, NULL, addonsui_ponteiro); }
+    if (NV_LOCAL && !live) {
+      if (foco == n) d[0].l = "Adicionar";
+      else if (foco < n && addonsui_armado() == foco) d[0].l = "Remover";
+      else if (foco < n) d[1] = (AjDica){ "→", "Remover" };
+    }
+    ajSubLista(L, ultimo + 1, foco, d, 3, NULL, addonsui_ponteiro); }
   snprintf(k, sizeof k, "%s · %s", i18n("Fontes e addons"), i18n("Addons"));
   if (live) ajSubInspetor(AJ_ADDONS, k, n ? addons_nome(foco) : "TV ao vivo", i18n("Os addons selecionados ignoram os filtros de fontes."));
   else if (foco == n + 1) ajSubInspetor(AJ_ADDONS, k, "TV ao vivo", i18n("Os addons selecionados ignoram os filtros de fontes."));
+  else if (NV_LOCAL && foco == n) ajSubInspetor(AJ_ADDONS, k, "Adicionar por URL…", NV_LOCAL_TXT_NOVO);
   else if (foco == n) ajSubInspetor(AJ_ADDONS, k, "Sincronizar addons", i18n(ajSyncAddonsApoio()));
   else if (n > 0) {
     const char *base0 = addons_base(foco);
