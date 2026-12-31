@@ -370,14 +370,24 @@ static const char *campo(const char *p, char *dst, size_t tam) {
 // no lugar do nome do episodio.
 #define AG_LINHA_BYTES (2200 + NV_ARTE_URL_MAX - 512)
 
-static void gravarCache(void) {
+static pthread_mutex_t cacheDiscoTrava = PTHREAD_MUTEX_INITIALIZER;
+static unsigned long long cacheGravRev, cacheDiscoRev;
+
+typedef struct {
+  char arq[64];
   char *txt;
+  unsigned long long rev;
+} AgCacheSnap;
+
+// Serializa o cache sob `trava` para gravar em disco fora de `trava`.
+static void prepararCacheSnap(AgCacheSnap *s) {
   size_t cap = (size_t)nCache * AG_LINHA_BYTES + 64, usado = 0;
   int i;
+  memset(s, 0, sizeof *s);
   if (!cacheSujo) return;
-  txt = malloc(cap);
-  if (!txt) return;
-  txt[0] = 0;
+  s->txt = malloc(cap);
+  if (!s->txt) return;
+  s->txt[0] = 0;
   for (i = 0; i < nCache; i++) {
     char t[160], po[NV_ARTE_URL_MAX], ne[120], si[400], re[64], ge[48], fu[512];
     limpo(t, sizeof t, cache[i].titulo);
@@ -387,7 +397,7 @@ static void gravarCache(void) {
     limpo(re, sizeof re, cache[i].rede);
     limpo(ge, sizeof ge, cache[i].genero);
     limpo(fu, sizeof fu, cache[i].fundo);
-    usado += (size_t)snprintf(txt + usado, cap - usado,
+    usado += (size_t)snprintf(s->txt + usado, cap - usado,
                               "%s\t%s\t%s\t%d\t%d\t%d\t%s\t%s\t%s\t%lld"
                               "\t%s\t%s\t%s\t%d\t%d\t%s\t%s\n",
                               cache[i].imdb, t, po, cache[i].situacao,
@@ -398,9 +408,22 @@ static void gravarCache(void) {
                               cache[i].duracao, cache[i].temporadas, ge, fu);
     if (usado + AG_LINHA_BYTES >= cap) break;
   }
-  dados_gravar_leve(arquivo("agenda"), txt);
-  free(txt);
+  snprintf(s->arq, sizeof s->arq, "%s", arquivo("agenda"));
+  s->rev = ++cacheGravRev;
   cacheSujo = 0;
+}
+
+static void gravarCacheSnap(AgCacheSnap *s) {
+  if (!s->txt || !s->rev) return;
+  pthread_mutex_lock(&cacheDiscoTrava);
+  if (s->rev > cacheDiscoRev) {
+    dados_gravar_leve(s->arq, s->txt);
+    cacheDiscoRev = s->rev;
+  }
+  pthread_mutex_unlock(&cacheDiscoTrava);
+  free(s->txt);
+  s->txt = NULL;
+  s->rev = 0;
 }
 
 static void lerCache(void) {
@@ -531,21 +554,13 @@ static void serieDe(char *dst, size_t tam, const char *imdb) {
   dst[i] = 0;
 }
 
-void agenda_registrar(const char *imdb, const char *titulo, const char *poster,
-                      const char *statusCru, int temporada, int episodio,
-                      const char *nomeEp, const char *dataProx,
-                      const char *dataUlt) {
-  char id[24];
-  AgReg *r;
-  serieDe(id, sizeof id, imdb);
-  if (!id[0]) return;
-  pthread_mutex_lock(&trava);
-  r = acharTrancado(id);
+static void registrarTrancado(const char *id, const char *titulo, const char *poster,
+                              const char *statusCru, int temporada, int episodio,
+                              const char *nomeEp, const char *dataProx,
+                              const char *dataUlt) {
+  AgReg *r = acharTrancado(id);
   if (!r) {
     if (nCache >= AG_CACHE_MAX) {
-      // Teto batido: descarta o registro mais VELHO, que e o que menos custa
-      // reobter. Sem esta regra o cache congelava no primeiro cheio e series
-      // novas nunca entravam.
       int i, pior = 0;
       for (i = 1; i < nCache; i++)
         if (cache[i].visto < cache[pior].visto) pior = i;
@@ -557,15 +572,9 @@ void agenda_registrar(const char *imdb, const char *titulo, const char *poster,
     }
     snprintf(r->imdb, sizeof r->imdb, "%s", id);
   }
-  // Campo vazio NAO apaga o que ja estava: o parse do detalhe pode chegar sem
-  // poster (a serie veio do Trakt) e o calendario perderia a arte que ja tinha.
   if (titulo && titulo[0]) snprintf(r->titulo, sizeof r->titulo, "%s", titulo);
   if (poster && poster[0]) snprintf(r->poster, sizeof r->poster, "%s", poster);
   if (statusCru && statusCru[0]) r->situacao = (int)agenda_situacao_de(statusCru);
-  // O bloco do proximo episodio vem inteiro ou nao vem: quando o TMDB devolve
-  // next_episode_to_air = null a serie DEIXOU de ter proximo (foi ao ar, ou
-  // acabou), e manter a data velha e exatamente a mentira que este modulo
-  // existe para nao contar.
   if (dataProx && ehIso(dataProx)) {
     snprintf(r->dataProx, sizeof r->dataProx, "%.10s", dataProx);
     r->temporada = temporada; r->episodio = episodio;
@@ -577,9 +586,7 @@ void agenda_registrar(const char *imdb, const char *titulo, const char *poster,
   if (dataUlt && ehIso(dataUlt)) snprintf(r->dataUlt, sizeof r->dataUlt, "%.10s", dataUlt);
   r->visto = (long long)time(NULL);
   cacheSujo = 1;
-  { // Adiamento: se a data do lembrete mudou, o aviso daquele dia nao vale
-    // mais e volta a estar por dar.
-    int i;
+  { int i;
     for (i = 0; i < nLembretes; i++)
       if (!lembretes[i].filme && !strcmp(lembretes[i].imdb, id) &&
           strcmp(lembretes[i].data, r->dataProx)) {
@@ -587,23 +594,13 @@ void agenda_registrar(const char *imdb, const char *titulo, const char *poster,
         lembretes[i].avisado = 0;
       }
   }
-  gravarCache();
-  pthread_mutex_unlock(&trava);
 }
 
-void agenda_registrar_extra(const char *imdb, const char *sinopse,
-                            const char *tipoEp, const char *rede,
-                            const char *genero, int duracao, int temporadas) {
-  char id[24];
-  AgReg *r;
-  serieDe(id, sizeof id, imdb);
-  if (!id[0]) return;
-  pthread_mutex_lock(&trava);
-  r = acharTrancado(id);
-  // SEM CRIAR REGISTRO. Estes campos sao apoio: se agenda_registrar ainda nao
-  // passou por aqui, nao ha data nem situacao, e uma linha de agenda com rede e
-  // duracao e sem dia nao e nada que a tela saiba desenhar.
-  if (!r) { pthread_mutex_unlock(&trava); return; }
+static void registrarExtraTrancado(const char *id, const char *sinopse,
+                                   const char *tipoEp, const char *rede,
+                                   const char *genero, int duracao, int temporadas) {
+  AgReg *r = acharTrancado(id);
+  if (!r) return;
   if (sinopse && sinopse[0]) snprintf(r->sinopse, sizeof r->sinopse, "%s", sinopse);
   if (tipoEp && tipoEp[0])   snprintf(r->tipoEp, sizeof r->tipoEp, "%s", tipoEp);
   if (rede && rede[0])       snprintf(r->rede, sizeof r->rede, "%s", rede);
@@ -611,24 +608,58 @@ void agenda_registrar_extra(const char *imdb, const char *sinopse,
   if (duracao > 0)    r->duracao = duracao;
   if (temporadas > 0) r->temporadas = temporadas;
   cacheSujo = 1;
-  gravarCache();
-  pthread_mutex_unlock(&trava);
 }
 
-void agenda_registrar_fundo(const char *imdb, const char *url) {
-  char id[24];
+static void registrarFundoTrancado(const char *id, const char *url) {
   AgReg *r;
   if (!url || !url[0]) return;
-  serieDe(id, sizeof id, imdb);
-  if (!id[0]) return;
-  pthread_mutex_lock(&trava);
   r = acharTrancado(id);
   if (r && strcmp(r->fundo, url)) {
     snprintf(r->fundo, sizeof r->fundo, "%s", url);
     cacheSujo = 1;
-    gravarCache();
   }
+}
+
+void agenda_registrar(const char *imdb, const char *titulo, const char *poster,
+                      const char *statusCru, int temporada, int episodio,
+                      const char *nomeEp, const char *dataProx,
+                      const char *dataUlt) {
+  char id[24];
+  AgCacheSnap snap;
+  serieDe(id, sizeof id, imdb);
+  if (!id[0]) return;
+  pthread_mutex_lock(&trava);
+  registrarTrancado(id, titulo, poster, statusCru, temporada, episodio, nomeEp, dataProx, dataUlt);
+  prepararCacheSnap(&snap);
   pthread_mutex_unlock(&trava);
+  gravarCacheSnap(&snap);
+}
+
+void agenda_registrar_extra(const char *imdb, const char *sinopse,
+                            const char *tipoEp, const char *rede,
+                            const char *genero, int duracao, int temporadas) {
+  char id[24];
+  AgCacheSnap snap;
+  serieDe(id, sizeof id, imdb);
+  if (!id[0]) return;
+  pthread_mutex_lock(&trava);
+  registrarExtraTrancado(id, sinopse, tipoEp, rede, genero, duracao, temporadas);
+  prepararCacheSnap(&snap);
+  pthread_mutex_unlock(&trava);
+  gravarCacheSnap(&snap);
+}
+
+void agenda_registrar_fundo(const char *imdb, const char *url) {
+  char id[24];
+  AgCacheSnap snap;
+  if (!url || !url[0]) return;
+  serieDe(id, sizeof id, imdb);
+  if (!id[0]) return;
+  pthread_mutex_lock(&trava);
+  registrarFundoTrancado(id, url);
+  prepararCacheSnap(&snap);
+  pthread_mutex_unlock(&trava);
+  gravarCacheSnap(&snap);
 }
 
 const AgItem *agenda_registro(const char *imdb) {
@@ -1497,19 +1528,31 @@ static void cinemetaBuscar(AgBusca *b, const char *imdb, const char *hoje) {
   free(corpo);
 }
 
-// Do AgBusca para o cache. `titulo` de quem chamou (o catalogo) ganha do que a
-// fonte trouxe. Nada util = nada gravado: sem registro, precisaBuscar tenta de
-// novo na proxima abertura em vez de congelar 12 h uma serie vazia.
-static int gravarBusca(const char *imdb, const char *titulo, const AgBusca *b) {
+// Do AgBusca para o cache em um unico lote sob `trava`, gravando em disco uma
+// unica vez fora de `trava` (via snapshot) quando `gravarAgora` != 0.
+static int gravarBuscaEm(const char *imdb, const char *titulo, const AgBusca *b, int gravarAgora) {
+  char id[24];
+  AgCacheSnap snap;
+  memset(&snap, 0, sizeof snap);
   if (!b->status[0] && !b->dataProx[0] && !b->dataUlt[0] &&
       !b->titulo[0] && !b->poster[0]) return 0;
-  agenda_registrar(imdb, (titulo && titulo[0]) ? titulo : b->titulo,
-                   b->poster[0] ? b->poster : NULL, b->status, b->temp, b->ep,
-                   b->nomeEp, b->dataProx, b->dataUlt);
-  agenda_registrar_extra(imdb, b->sinopse, b->tipoEp, b->rede, b->genero,
+  serieDe(id, sizeof id, imdb);
+  if (!id[0]) return 0;
+  pthread_mutex_lock(&trava);
+  registrarTrancado(id, (titulo && titulo[0]) ? titulo : b->titulo,
+                    b->poster[0] ? b->poster : NULL, b->status, b->temp, b->ep,
+                    b->nomeEp, b->dataProx, b->dataUlt);
+  registrarExtraTrancado(id, b->sinopse, b->tipoEp, b->rede, b->genero,
                          b->duracao, b->temporadas);
-  agenda_registrar_fundo(imdb, b->fundo);
+  registrarFundoTrancado(id, b->fundo);
+  if (gravarAgora) prepararCacheSnap(&snap);
+  pthread_mutex_unlock(&trava);
+  if (gravarAgora) gravarCacheSnap(&snap);
   return 1;
+}
+
+static int gravarBusca(const char *imdb, const char *titulo, const AgBusca *b) {
+  return gravarBuscaEm(imdb, titulo, b, 1);
 }
 
 // O parse do /tv de antes, com a mesma assinatura: tests/agenda.c o chama com
@@ -1521,8 +1564,8 @@ static void lerCorpoTv(const char *imdb, const char *titulo, const char *corpo) 
 }
 
 // Uma serie, pelas tres fontes, e o registro no cache.
-static void buscarSerie(const char *imdb, const char *titulo, const char *poster,
-                        long idT, const char *chave, const char *hoje) {
+static void buscarSerieEm(const char *imdb, const char *titulo, const char *poster,
+                          long idT, const char *chave, const char *hoje, int gravarAgora) {
   AgBusca b;
   memset(&b, 0, sizeof b);
   if (chave && chave[0]) tmdbBuscar(&b, imdb, idT, chave);
@@ -1541,7 +1584,12 @@ static void buscarSerie(const char *imdb, const char *titulo, const char *poster
          b.fonte ? b.fonte : "nenhuma",
          b.dataProx[0] ? b.dataProx : "nenhum",
          b.dataUlt[0] ? b.dataUlt : "nenhum");
-  gravarBusca(imdb, titulo, &b);
+  gravarBuscaEm(imdb, titulo, &b, gravarAgora);
+}
+
+static void buscarSerie(const char *imdb, const char *titulo, const char *poster,
+                        long idT, const char *chave, const char *hoje) {
+  buscarSerieEm(imdb, titulo, poster, idT, chave, hoje, 1);
 }
 
 // A FILA E COPIADA NO FIO PRINCIPAL, antes do fio nascer. Ate aqui o fio lia
@@ -1558,6 +1606,7 @@ static int  versaoFio;
 
 static void *fioAgenda(void *arg) {
   int i;
+  AgCacheSnap snap;
   // A AGENDA USA A CHAVE DO TMDB MESMO COM O AJUSTE "TMDB" DESLIGADO (decisao
   // do dono, 22/09). O ajuste existe para o CATALOGO nao virar TMDB para quem
   // veio do app web; aqui o TMDB so enriquece a lista de series seguidas —
@@ -1567,11 +1616,13 @@ static void *fioAgenda(void *arg) {
   const char *chave = desc_chave_tmdb_reserva();
   (void)arg;
   for (i = 0; i < nFila; i++)
-    buscarSerie(filaImdb[i], filaTit[i], filaPoster[i], filaTmdb[i], chave, filaHoje);
+    buscarSerieEm(filaImdb[i], filaTit[i], filaPoster[i], filaTmdb[i], chave, filaHoje, 0);
   pthread_mutex_lock(&trava);
+  prepararCacheSnap(&snap);
   fioVivo = 0;
   versaoFio++;
   pthread_mutex_unlock(&trava);
+  gravarCacheSnap(&snap);
   return NULL;
 }
 

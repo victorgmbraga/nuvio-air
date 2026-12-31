@@ -111,8 +111,13 @@ extern void NV_CAT_TEST_CACHE_MEIO(void);
 // folga de uma troca que ja tinha. O teto existe para a memoria nao crescer se
 // o desenho parar de virar quadro; bate-lo e sinal de algo muito errado.
 #define CAT_APOSENTADOS_MAX 16
-static CatItem *aposentados[CAT_APOSENTADOS_MAX];
+typedef struct {
+  CatItem *bloco;
+  unsigned long quadro;
+} BlocoApos;
+static BlocoApos aposentados[CAT_APOSENTADOS_MAX];
 static int nAposentados;
+static unsigned long catQuadroSeq;
 
 // Sob pubTrava.
 static void aposentar(CatItem *bloco) {
@@ -125,36 +130,94 @@ static void aposentar(CatItem *bloco) {
              CAT_APOSENTADOS_MAX);
       fflush(stdout);
     }
-    free(aposentados[0]);
+    free(aposentados[0].bloco);
     memmove(aposentados, aposentados + 1,
             sizeof aposentados[0] * (size_t)(CAT_APOSENTADOS_MAX - 1));
     nAposentados--;
   }
-  aposentados[nAposentados++] = bloco;
+  aposentados[nAposentados].bloco = bloco;
+  aposentados[nAposentados].quadro = catQuadroSeq;
+  nAposentados++;
 }
 
-// Roda no comeco do quadro, entao tudo que esta na lista foi trocado durante um
-// quadro que ja acabou. Sobra so o mais recente (a folga de uma troca).
+// Roda no comeco do quadro. Libera blocos aposentados apos quiescencia segura
+// (>= 2 viradas de quadro, ou >= 1 quando ja existe bloco mais novo), evitando
+// reter indefinidamente 2x o catalogo em RAM.
 void cat_quadro(void) {
-  int k;
+  int k, j = 0;
   if (!catFioPrincipalOk) { catFioPrincipal = pthread_self(); catFioPrincipalOk = 1; }
   catTravar();
-  if (nAposentados > 1) {
-    for (k = 0; k < nAposentados - 1; k++) free(aposentados[k]);
-    aposentados[0] = aposentados[nAposentados - 1];
-    nAposentados = 1;
+  catQuadroSeq++;
+  for (k = 0; k < nAposentados; k++) {
+    unsigned long idade = catQuadroSeq - aposentados[k].quadro;
+    if (idade >= 2 || (k < nAposentados - 1 && idade >= 1)) {
+      free(aposentados[k].bloco);
+    } else {
+      aposentados[j++] = aposentados[k];
+    }
   }
+  nAposentados = j;
   pthread_mutex_unlock(&pubTrava);
 }
 
-int cat_blocos_aposentados(void) {
-  int q;
-  catTravar();
-  q = nAposentados;
-  pthread_mutex_unlock(&pubTrava);
-  return q;
-}
+// Indice hash FNV-1a do ID base (sem sufixo :T:E) -> indices em itens[] com
+// encadeamento em ordem crescente para suportar multiplas copias do mesmo ID.
+#define CAT_IDX_BALDES 4096
+typedef struct {
+  int head[CAT_IDX_BALDES];
+  int *next;
+  int cap;
+} CatIdx;
+static CatIdx *catIdxPub;
+static int catIdxSujo = 1;
 
+static size_t lenBaseSemEp(const char *s) {
+  size_t len = strlen(s);
+  const char *b = strrchr(s, ':');
+  if (b && b > s && b[1] >= '0' && b[1] <= '9') {
+    const char *q = b + 1;
+    while (*q >= '0' && *q <= '9') q++;
+    if (!*q) {
+      const char *a = b - 1;
+      while (a > s && *a >= '0' && *a <= '9') a--;
+      if (*a == ':' && a < b - 1) return (size_t)(a - s);
+    }
+  }
+  return len;
+}
+static unsigned catHashBase(const char *s) {
+  size_t len = lenBaseSemEp(s), i;
+  unsigned h = 2166136261u;
+  for (i = 0; i < len; i++) {
+    h ^= (unsigned char)s[i];
+    h *= 16777619u;
+  }
+  return h & (CAT_IDX_BALDES - 1);
+}
+static void catIdxDestruir(CatIdx *idx) {
+  if (!idx) return;
+  free(idx->next);
+  free(idx);
+}
+static CatIdx *catIdxCriar(const CatItem *v, int m, int cap) {
+  CatIdx *idx;
+  int i;
+  if (cap < m) cap = m;
+  idx = (CatIdx *)malloc(sizeof *idx);
+  if (!idx) return NULL;
+  memset(idx->head, -1, sizeof idx->head);
+  idx->next = cap > 0 ? (int *)malloc(sizeof(int) * (size_t)cap) : NULL;
+  if (cap > 0 && !idx->next) { free(idx); return NULL; }
+  idx->cap = cap;
+  // Insere de tras para frente para manter cada balde em ordem crescente de indice.
+  for (i = m - 1; i >= 0; i--) {
+    if (!v[i].imdb[0]) { idx->next[i] = -1; continue; }
+    unsigned b = catHashBase(v[i].imdb);
+    idx->next[i] = idx->head[b];
+    idx->head[b] = i;
+  }
+  return idx;
+}
 // Alocado conforme chega, nao dimensionado por um numero chutado.
 static CatItem *itens;
 static int n;
@@ -164,6 +227,30 @@ static int nAlocado;
 // 1 enquanto o catalogo na tela veio do cache em disco, e nao da rede desta
 // sessao. Ver a nota em catalogo.h.
 static int veioDoCache;
+
+// Sob pubTrava.
+static void catIdxInstalar(CatIdx *novo) {
+  catIdxDestruir(catIdxPub);
+  catIdxPub = novo;
+  catIdxSujo = (novo == NULL);
+}
+// Sob pubTrava.
+static const CatIdx *catIdxGarantir(void) {
+  if (catIdxSujo || !catIdxPub) {
+    catIdxDestruir(catIdxPub);
+    catIdxPub = (itens && n > 0) ? catIdxCriar(itens, n, n) : NULL;
+    catIdxSujo = 0;
+  }
+  return catIdxPub;
+}
+
+int cat_blocos_aposentados(void) {
+  int q;
+  catTravar();
+  q = nAposentados;
+  pthread_mutex_unlock(&pubTrava);
+  return q;
+}
 
 // Garante espaco para `quero` itens. Devolve 0 se nao deu (e o chamador segue
 // com o que ja tinha, que e melhor que perder tudo).
@@ -533,6 +620,7 @@ int cat_carregar(const char *dirArte) {
 
   char linha[2048];
   n = 0;
+  catIdxSujo = 1;
   while (n < CAT_MAX && garantirEspaco(n + 1) && fgets(linha, sizeof linha, f)) {
     if (linha[0] == '\n' || linha[0] == '#') continue;
     CatItem *it = &itens[n];
@@ -1361,23 +1449,39 @@ void cat_dir_gravacao(const char *dir) {
 }
 
 int cat_indice_por_imdb(const char *imdb) {
-  int i;
+  int achou = -1;
   if (!imdb || !imdb[0]) return -1;
-  for (i = 0; i < cat_n(); i++) {
-    const CatItem *c = cat_item(i);
-    if (c && c->imdb[0] && mesmoTitulo(c->imdb, imdb)) return i;
+  catTravar();
+  if (itens && n > 0) {
+    const CatIdx *idx = catIdxGarantir();
+    if (idx) {
+      for (int i = idx->head[catHashBase(imdb)]; i >= 0; i = idx->next[i])
+        if (itens[i].imdb[0] && mesmoTitulo(itens[i].imdb, imdb)) { achou = i; break; }
+    } else {
+      for (int i = 0; i < n; i++)
+        if (itens[i].imdb[0] && mesmoTitulo(itens[i].imdb, imdb)) { achou = i; break; }
+    }
   }
-  return -1;
+  pthread_mutex_unlock(&pubTrava);
+  return achou;
 }
 
 int cat_indice_por_imdb_tipo(const char *imdb, const char *tipo) {
-  int i, achou = -1;
+  int achou = -1;
   if (!imdb || !imdb[0] || !tipo_certo(tipo)) return -1;
   catTravar();
-  for (i = 0; itens && i < n; i++) {
-    if (tipo_certo(itens[i].tipo) &&
-        !strcmp(tipo_base(itens[i].tipo), tipo_base(tipo)) &&
-        mesmoTitulo(itens[i].imdb, imdb)) { achou = i; break; }
+  if (itens && n > 0) {
+    const CatIdx *idx = catIdxGarantir();
+    const char *tb = tipo_base(tipo);
+    if (idx) {
+      for (int i = idx->head[catHashBase(imdb)]; i >= 0; i = idx->next[i])
+        if (tipo_certo(itens[i].tipo) && !strcmp(tipo_base(itens[i].tipo), tb) &&
+            mesmoTitulo(itens[i].imdb, imdb)) { achou = i; break; }
+    } else {
+      for (int i = 0; i < n; i++)
+        if (tipo_certo(itens[i].tipo) && !strcmp(tipo_base(itens[i].tipo), tb) &&
+            mesmoTitulo(itens[i].imdb, imdb)) { achou = i; break; }
+    }
   }
   pthread_mutex_unlock(&pubTrava);
   return achou;
@@ -1390,12 +1494,25 @@ int cat_tipo_confirmado_por_id(const char *id, char *tipo, unsigned tam) {
   tipo[0] = 0;
   if (!id || !id[0]) return 0;
   catTravar();
-  for (int i = 0; itens && i < n; i++) {
-    const char *t;
-    if (!mesmoTitulo(itens[i].imdb, id) || !tipo_certo(itens[i].tipo)) continue;
-    t = tipo_base(itens[i].tipo);
-    if (certo && strcmp(certo, t)) goto fim;
-    certo = t;
+  if (itens && n > 0) {
+    const CatIdx *idx = catIdxGarantir();
+    if (idx) {
+      for (int i = idx->head[catHashBase(id)]; i >= 0; i = idx->next[i]) {
+        const char *t;
+        if (!mesmoTitulo(itens[i].imdb, id) || !tipo_certo(itens[i].tipo)) continue;
+        t = tipo_base(itens[i].tipo);
+        if (certo && strcmp(certo, t)) goto fim;
+        certo = t;
+      }
+    } else {
+      for (int i = 0; i < n; i++) {
+        const char *t;
+        if (!mesmoTitulo(itens[i].imdb, id) || !tipo_certo(itens[i].tipo)) continue;
+        t = tipo_base(itens[i].tipo);
+        if (certo && strcmp(certo, t)) goto fim;
+        certo = t;
+      }
+    }
   }
   if (certo && strlen(certo) < tam) { snprintf(tipo, tam, "%s", certo); ok = 1; }
 fim:
@@ -1403,32 +1520,33 @@ fim:
   return ok;
 }
 
-// O MESMO TITULO EM DUAS FILEIRAS (#151). A serie que a pessoa esta vendo
-// costuma estar em "Continuar assistindo" E na fileira de onde o detalhe foi
-// aberto — e os episodios so sao publicados na copia do detalhe. O player
-// re-resolvia pelo IMDb com cat_indice_por_imdb, que devolve a PRIMEIRA copia
-// (a do CW, no topo): ao trocar de fonte dentro do player, ele reabria nessa
-// copia, sem lista, e o "Proximo episodio" sumia. No log do #151 (id 4439):
-// detalhe com 132 episodios e, na troca de fonte, "lista com 0 episodios".
-//
-// Ordem: a copia que o chamador ja tinha, se ainda e o mesmo titulo e tem
-// episodios; senao qualquer copia com episodios; senao a do chamador (filme
-// nao tem lista); senao a primeira.
+// O MESMO TITULO EM DUAS FILEIRAS (#151).
 int cat_indice_titulo(const char *imdb, int preferido) {
-  int i, m = cat_n(), primeiro = -1, comEps = -1, prefOk = 0;
-  const CatItem *c;
-  if (!imdb || !imdb[0] || m < 1) return -1;
-  if (preferido >= 0 && preferido < m && (c = cat_item(preferido)) &&
-      c->imdb[0] && mesmoTitulo(c->imdb, imdb)) {
-    if (cat_n_episodios(preferido) > 0) return preferido;
-    prefOk = 1;
+  int primeiro = -1, comEps = -1, prefOk = 0;
+  if (!imdb || !imdb[0]) return -1;
+  catTravar();
+  if (itens && n > 0) {
+    if (preferido >= 0 && preferido < n && itens[preferido].imdb[0] &&
+        mesmoTitulo(itens[preferido].imdb, imdb)) {
+      if (cat_n_episodios(preferido) > 0) { pthread_mutex_unlock(&pubTrava); return preferido; }
+      prefOk = 1;
+    }
+    const CatIdx *idx = catIdxGarantir();
+    if (idx) {
+      for (int i = idx->head[catHashBase(imdb)]; i >= 0 && comEps < 0; i = idx->next[i]) {
+        if (!itens[i].imdb[0] || !mesmoTitulo(itens[i].imdb, imdb)) continue;
+        if (primeiro < 0) primeiro = i;
+        if (cat_n_episodios(i) > 0) comEps = i;
+      }
+    } else {
+      for (int i = 0; i < n && comEps < 0; i++) {
+        if (!itens[i].imdb[0] || !mesmoTitulo(itens[i].imdb, imdb)) continue;
+        if (primeiro < 0) primeiro = i;
+        if (cat_n_episodios(i) > 0) comEps = i;
+      }
+    }
   }
-  for (i = 0; i < m && comEps < 0; i++) {
-    c = cat_item(i);
-    if (!c || !c->imdb[0] || !mesmoTitulo(c->imdb, imdb)) continue;
-    if (primeiro < 0) primeiro = i;
-    if (cat_n_episodios(i) > 0) comEps = i;
-  }
+  pthread_mutex_unlock(&pubTrava);
   if (comEps >= 0) return comEps;
   return prefOk ? preferido : primeiro;
 }
@@ -1563,13 +1681,35 @@ static int aSeguirAdiante(const CatItem *item, int t, int e, long long ms) {
          item->retomadoMs > 0 && item->retomadoMs >= ms && e > 0 &&
          (item->temporada > t || (item->temporada == t && item->episodio > e));
 }
-static void espalharEm(CatItem *v, int m) {
+static void espalharEmIdx(CatItem *v, int m, const CatIdx *idx) {
   int i, j, k, nf = 0, *fontes;
   for (i = 0; i < m; i++) if (v[i].progresso > 0 && v[i].imdb[0]) nf++;
   if (!nf || !(fontes = malloc(sizeof(int) * (size_t)nf))) return;
   for (i = 0, k = 0; i < m && k < nf; i++)
     if (v[i].progresso > 0 && v[i].imdb[0] && !removidoVence(&v[i], NULL)) fontes[k++] = i;
   nf = k;
+  if (idx) {
+    for (j = 0; j < m && nf; j++) {
+      int melhor = -1;
+      if (!v[j].imdb[0]) continue;
+      for (i = idx->head[catHashBase(v[j].imdb)]; i >= 0; i = idx->next[i]) {
+        if (v[i].progresso <= 0 || !v[i].imdb[0]) continue;
+        if (!mesmaCopiaEm(v, i, j)) continue;
+        if (removidoVence(&v[i], NULL)) continue;
+        if (aSeguirAdiante(&v[j], v[i].temporada, v[i].episodio, v[i].retomadoMs)) continue;
+        if (v[j].progresso > 0 && v[i].retomadoMs <= v[j].retomadoMs) continue;
+        if (melhor < 0 || v[i].retomadoMs > v[melhor].retomadoMs) melhor = i;
+      }
+      if (melhor < 0) continue;
+      v[j].progresso   = v[melhor].progresso;
+      v[j].restanteMin = v[melhor].restanteMin;
+      v[j].retomadoMs  = v[melhor].retomadoMs;
+      apontarEm(v, j, v[melhor].temporada, v[melhor].episodio);
+      v[j].tvdbEp = v[melhor].tvdbEp;
+    }
+    free(fontes);
+    return;
+  }
   for (j = 0; j < m && nf; j++) {
     int melhor = -1;
     if (!v[j].imdb[0]) continue;
@@ -1599,47 +1739,58 @@ static ProgRegistro *lerProgresso(int *k) {
   return regs;
 }
 
-// Reaplica o que esta em progresso.c sobre `v` (m itens). Os registros vem do
-// mais novo para o mais antigo, e cada titulo recebe so o primeiro que casar:
-// numa serie com varios episodios gravados, e o episodio mais recente que a
-// fileira e o "Retomar" querem mostrar.
-static int aplicarProgressoEm(CatItem *v, int m, const ProgRegistro *regs, int k) {
+// Reaplica o que esta em progresso.c sobre `v` (m itens) usando o indice hash.
+static int aplicarProgressoComIdx(CatItem *v, int m, const ProgRegistro *regs, int k,
+                                  const CatIdx *idx) {
   char *tocado;
   int i, aplicados = 0;
   if (!v || m < 1) return 0;
-  if (k < 1 || !regs) { espalharEm(v, m); return 0; }
+  if (k < 1 || !regs) { espalharEmIdx(v, m, idx); return 0; }
   tocado = calloc((size_t)m, 1);
   if (!tocado) return 0;
   for (i = 0; i < k; i++) {
     int j, maisNova = 0;
-    // O instante decide pela OBRA, nao por copia: se alguma copia (o card do
-    // Trakt) e mais nova que este registro, nenhuma copia recebe o registro —
-    // espalharEm, no fim, da a todas o estado da mais nova.
-    for (j = 0; j < m; j++)
-      if (v[j].imdb[0] && mesmoTitulo(v[j].imdb, regs[i].contentId) &&
-          v[j].retomadoMs > 0 && v[j].retomadoMs > regs[i].lastWatchedMs) maisNova = 1;
-    for (j = 0; j < m; j++) {
-      if (tocado[j] || !v[j].imdb[0] || !mesmoTitulo(v[j].imdb, regs[i].contentId)) continue;
-      if (maisNova || aSeguirAdiante(&v[j], regs[i].temporada, regs[i].episodio,
-                                   regs[i].lastWatchedMs)) { tocado[j] = 1; continue; }
-      // O ITEM QUE JA E MAIS NOVO QUE O DISCO NAO VOLTA NO TEMPO. O item do
-      // Trakt (pausado ou "a seguir", issue #66) traz o instante em
-      // retomadoMs; um registro local mais velho — o S1E1 a 3% de 8/9 quando
-      // o Trakt diz "viu o S1E1 inteiro em 19/9, a seguir o S1E2" — punha o
-      // episodio ja visto de volta no card, com o selo do outro. Mesma regra
-      // de montarContinuar: o instante decide.
-      // TODAS as copias, e nao so a primeira (#208): o `break` daqui dava o
-      // registro so ao card do CW, que vem antes da fileira de catalogo.
-      if (regs[i].durSeg > 1.0) {
-        aplicarUmEm(v, j, regs[i].posSeg, regs[i].durSeg, regs[i].temporada, regs[i].episodio);
-        aplicados++;
+    if (idx) {
+      unsigned b = catHashBase(regs[i].contentId);
+      for (j = idx->head[b]; j >= 0; j = idx->next[j])
+        if (v[j].imdb[0] && mesmoTitulo(v[j].imdb, regs[i].contentId) &&
+            v[j].retomadoMs > 0 && v[j].retomadoMs > regs[i].lastWatchedMs) maisNova = 1;
+      for (j = idx->head[b]; j >= 0; j = idx->next[j]) {
+        if (tocado[j] || !v[j].imdb[0] || !mesmoTitulo(v[j].imdb, regs[i].contentId)) continue;
+        if (maisNova || aSeguirAdiante(&v[j], regs[i].temporada, regs[i].episodio,
+                                     regs[i].lastWatchedMs)) { tocado[j] = 1; continue; }
+        if (regs[i].durSeg > 1.0) {
+          aplicarUmEm(v, j, regs[i].posSeg, regs[i].durSeg, regs[i].temporada, regs[i].episodio);
+          aplicados++;
+        }
+        tocado[j] = 1;
       }
-      tocado[j] = 1;
+    } else {
+      for (j = 0; j < m; j++)
+        if (v[j].imdb[0] && mesmoTitulo(v[j].imdb, regs[i].contentId) &&
+            v[j].retomadoMs > 0 && v[j].retomadoMs > regs[i].lastWatchedMs) maisNova = 1;
+      for (j = 0; j < m; j++) {
+        if (tocado[j] || !v[j].imdb[0] || !mesmoTitulo(v[j].imdb, regs[i].contentId)) continue;
+        if (maisNova || aSeguirAdiante(&v[j], regs[i].temporada, regs[i].episodio,
+                                     regs[i].lastWatchedMs)) { tocado[j] = 1; continue; }
+        if (regs[i].durSeg > 1.0) {
+          aplicarUmEm(v, j, regs[i].posSeg, regs[i].durSeg, regs[i].temporada, regs[i].episodio);
+          aplicados++;
+        }
+        tocado[j] = 1;
+      }
     }
   }
   free(tocado);
-  espalharEm(v, m);
+  espalharEmIdx(v, m, idx);
   return aplicados;
+}
+
+static int aplicarProgressoEm(CatItem *v, int m, const ProgRegistro *regs, int k) {
+  CatIdx *idx = (v && m > 0) ? catIdxCriar(v, m, m) : NULL;
+  int r = aplicarProgressoComIdx(v, m, regs, k, idx);
+  catIdxDestruir(idx);
+  return r;
 }
 
 // TIRA O ITEM DA JANELA DA FILEIRA QUE O CONTEM. Issue #22.
@@ -1685,6 +1836,7 @@ static void tirarDaJanela(int r, int indice) {
   if (quantos > 0) {
     memmove(&itens[indice], &itens[indice + 1], sizeof(CatItem) * (size_t)quantos);
   }
+  catIdxSujo = 1;
   pthread_mutex_lock(&epTrava);
   if (quantos > 0 && epIni && epQtd && orfao < nFaixas) {
     memmove(&epIni[indice], &epIni[indice + 1], sizeof(int) * (size_t)quantos);
@@ -2330,6 +2482,7 @@ int cat_acrescentar_lote(const CatItem *v, int qtd, int *saidaIdx) {
   aposentar(itens);
   __atomic_store_n(&itens, novo, __ATOMIC_RELEASE);
   nAlocado = novoN;
+  catIdxSujo = 1;
   // Faixas ANTES de `n` subir: um leitor que ve o `n` novo acha a faixa dele.
   pthread_mutex_lock(&epTrava);
   garantirFaixas(nAlocado);
@@ -2346,48 +2499,77 @@ int cat_acrescentar_lote(const CatItem *v, int qtd, int *saidaIdx) {
 // trocando o bloco ao mesmo tempo.
 int cat_mesclar_listas(const CatItem *v, int qtd) {
   CatItem *novo;
+  CatIdx *novoIdx;
   int m, k, i, marcados = 0, novos = 0;
   if (!v || qtd < 1) return 0;
   catTravar();
-  // NADA MUDA, NADA SE COPIA. E o caso comum da volta silenciosa (a mesma
-  // lista de cinco minutos atras): cada troca de bloco copia o catalogo
-  // inteiro, e o CatItem passa de 15 KB.
+  // NADA MUDA, NADA SE COPIA: busca O(1) via indice hash do bloco atual.
   { int falta = 0;
+    const CatIdx *curIdx = catIdxGarantir();
     for (k = 0; k < qtd && !falta; k++) {
       int achou = 0;
       if (!v[k].imdb[0]) continue;
-      for (i = 0; i < n && !achou; i++)
-        if (!strcmp(itens[i].imdb, v[k].imdb) &&
-            (!v[k].naLista || itens[i].naLista) &&
-            (itens[i].listaFontes & v[k].listaFontes) == v[k].listaFontes &&
-            (!v[k].naColecao || itens[i].naColecao)) achou = 1;
+      if (curIdx) {
+        for (i = curIdx->head[catHashBase(v[k].imdb)]; i >= 0 && !achou; i = curIdx->next[i])
+          if (!strcmp(itens[i].imdb, v[k].imdb) &&
+              (!v[k].naLista || itens[i].naLista) &&
+              (itens[i].listaFontes & v[k].listaFontes) == v[k].listaFontes &&
+              (!v[k].naColecao || itens[i].naColecao)) achou = 1;
+      } else {
+        for (i = 0; i < n && !achou; i++)
+          if (!strcmp(itens[i].imdb, v[k].imdb) &&
+              (!v[k].naLista || itens[i].naLista) &&
+              (itens[i].listaFontes & v[k].listaFontes) == v[k].listaFontes &&
+              (!v[k].naColecao || itens[i].naColecao)) achou = 1;
+      }
       if (!achou) falta = 1;
     }
     if (!falta) { pthread_mutex_unlock(&pubTrava); return 0; } }
-  novo = malloc(sizeof(CatItem) * (size_t)(n + qtd > 0 ? n + qtd : 1));
+  int capNovo = n + qtd > 0 ? n + qtd : 1;
+  novo = malloc(sizeof(CatItem) * (size_t)capNovo);
   if (!novo) { pthread_mutex_unlock(&pubTrava); return 0; }
   if (n > 0) memcpy(novo, itens, sizeof(CatItem) * (size_t)n);
   m = n;
+  novoIdx = catIdxCriar(novo, m, capNovo);
   for (k = 0; k < qtd; k++) {
     int achou = 0;
     if (!v[k].imdb[0]) continue;
-    for (i = 0; i < m; i++) {
-      if (strcmp(novo[i].imdb, v[k].imdb)) continue;
-      if (v[k].naLista)   novo[i].naLista = 1;
-      novo[i].listaFontes |= v[k].listaFontes;
-      if (v[k].naColecao) novo[i].naColecao = 1;
-      achou = 1;
+    if (novoIdx) {
+      unsigned b = catHashBase(v[k].imdb);
+      for (i = novoIdx->head[b]; i >= 0; i = novoIdx->next[i]) {
+        if (strcmp(novo[i].imdb, v[k].imdb)) continue;
+        if (v[k].naLista)   novo[i].naLista = 1;
+        novo[i].listaFontes |= v[k].listaFontes;
+        if (v[k].naColecao) novo[i].naColecao = 1;
+        achou = 1;
+      }
+    } else {
+      for (i = 0; i < m; i++) {
+        if (strcmp(novo[i].imdb, v[k].imdb)) continue;
+        if (v[k].naLista)   novo[i].naLista = 1;
+        novo[i].listaFontes |= v[k].listaFontes;
+        if (v[k].naColecao) novo[i].naColecao = 1;
+        achou = 1;
+      }
     }
     if (achou) { marcados++; continue; }
     if (m >= CAT_MAX) continue;
     novo[m] = v[k];
     if (v[k].poster[0])   arte_reserva_registrar(v[k].poster,   v[k].imdb, 1);
     if (v[k].backdrop[0]) arte_reserva_registrar(v[k].backdrop, v[k].imdb, 0);
+    if (novoIdx && m < novoIdx->cap) {
+      unsigned b = catHashBase(novo[m].imdb);
+      int *p = &novoIdx->head[b];
+      while (*p >= 0) p = &novoIdx->next[*p];
+      *p = m;
+      novoIdx->next[m] = -1;
+    }
     m++; novos++;
   }
   aposentar(itens);
   __atomic_store_n(&itens, novo, __ATOMIC_RELEASE);
   nAlocado = m;
+  catIdxInstalar(novoIdx);
   pthread_mutex_lock(&epTrava);
   garantirFaixas(nAlocado);
   pthread_mutex_unlock(&epTrava);
@@ -2415,6 +2597,7 @@ int cat_acrescentar(const CatItem *item) {
   aposentar(itens);
   __atomic_store_n(&itens, novo, __ATOMIC_RELEASE);
   nAlocado = novoN;
+  catIdxSujo = 1;
   pthread_mutex_lock(&epTrava);
   garantirFaixas(nAlocado);
   pthread_mutex_unlock(&epTrava);
@@ -2544,8 +2727,9 @@ void cat_definir_tudo(const CatItem *lista, int qtd,
     // o titulo dela entra no catalogo. No bloco NOVO, antes de publicar e fora
     // da trava: ver aplicarProgressoEm.
     tProg = cat_relogio_ms();
+    CatIdx *novoIdx = novoN > 0 ? catIdxCriar(novo, novoN, novoN) : NULL;
     { int k; ProgRegistro *regs = lerProgresso(&k);
-      aplicarProgressoEm(novo, novoN, regs, k);
+      aplicarProgressoComIdx(novo, novoN, regs, k, novoIdx);
       free(regs); }
     tProg = cat_relogio_ms() - tProg;
     // As fileiras caem JUNTO com `n`. Elas sao janelas (ini,n) no vetor de
@@ -2559,6 +2743,7 @@ void cat_definir_tudo(const CatItem *lista, int qtd,
     aposentar(itens);
     __atomic_store_n(&itens, novo, __ATOMIC_RELEASE);
     nAlocado = novoN;
+    catIdxInstalar(novoIdx);
     // Episodios do catalogo anterior nao valem para o novo: os indices mudaram.
     // Zerados com `n` em 0, ANTES de o `n` novo subir — nenhum leitor ve item
     // novo com faixa velha. Era feito depois de soltar pubTrava (#203).
@@ -2660,13 +2845,15 @@ void cat_trocar_continuar(const CatItem *lista, int qtd) {
   // Ainda privado: ninguem mais enxerga `novo`. O custo fica dentro da trava
   // (o bloco so pode ser montado com ela), e e medido abaixo.
   tProg = cat_relogio_ms();
-  aplicarProgressoEm(novo, novoN, regs, nRegs);
+  CatIdx *novoIdx = novoN > 0 ? catIdxCriar(novo, novoN, novoN) : NULL;
+  aplicarProgressoComIdx(novo, novoN, regs, nRegs, novoIdx);
   tProg = cat_relogio_ms() - tProg;
   __atomic_store_n(&n, 0, __ATOMIC_RELEASE);
   nFils = 0;
   aposentar(itens);
   __atomic_store_n(&itens, novo, __ATOMIC_RELEASE);
   nAlocado = novoN;
+  catIdxInstalar(novoIdx);
   // Os indices andaram: nenhuma faixa de episodio vale para o item novo.
   // Com `n` em 0 e sob pubTrava (#203) — antes era depois de solta-la, e o
   // realloc de garantirFaixas corria com o desenho lendo epQtd.

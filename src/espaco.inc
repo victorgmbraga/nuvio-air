@@ -48,17 +48,21 @@ static void espacoPodar(const char *dir, const char *prefixo, uint64_t teto,
   struct stat pasta;
   if(lstat(dir,&pasta)!=0 || !S_ISDIR(pasta.st_mode)) return;
   DIR *d=opendir(dir); struct dirent *e;
-  EspArquivo *lista=NULL; size_t n=0; uint64_t total=0;
+  EspArquivo *lista=NULL; size_t n=0, cap=0; uint64_t total=0;
   if(!d) return;
   while((e=readdir(d))) {
-    char p[1200]; struct stat st; EspArquivo *nova;
+    char p[1200]; struct stat st;
     if(e->d_name[0]=='.' || espacoSufixo(e->d_name,".tmp") ||
        (prefixo ? !espacoPrefixo(e->d_name,prefixo) : !espacoPacote(e->d_name))) continue;
     if(snprintf(p,sizeof p,"%s/%s",dir,e->d_name)>=(int)sizeof p ||
        lstat(p,&st)!=0 || !S_ISREG(st.st_mode)) continue;
-    nova=realloc(lista,(n+1)*sizeof *lista);
-    if(!nova) { free(lista); closedir(d); return; }
-    lista=nova; snprintf(lista[n].caminho,sizeof lista[n].caminho,"%s",p);
+    if(n>=cap) {
+      size_t ncap = cap ? cap * 2 : 128;
+      EspArquivo *nova=realloc(lista, ncap * sizeof *lista);
+      if(!nova) { free(lista); closedir(d); return; }
+      lista=nova; cap=ncap;
+    }
+    snprintf(lista[n].caminho,sizeof lista[n].caminho,"%s",p);
     lista[n].bytes=(uint64_t)st.st_size; lista[n].quando=st.st_mtime;
     total+=lista[n].bytes; n++;
   }

@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #include <utime.h>
 
@@ -44,7 +45,7 @@ int nv_android_cache_name(const char *n) {
 }
 /* Walk only the dedicated cache tree, never symlinks. Temporary cache
  * writes can be evicted too: a failed rename is a recoverable cache miss. */
-static int scan(const char *dir, Entry **list, size_t *n, uint64_t *bytes, int clear, int depth) {
+static int scan(const char *dir, Entry **list, size_t *n, size_t *cap, uint64_t *bytes, int clear, int depth) {
   struct stat st;
   if (depth>24 || lstat(dir,&st) || !S_ISDIR(st.st_mode)) return 0;
   DIR *d=opendir(dir); struct dirent *e; int ok=1;
@@ -57,19 +58,23 @@ static int scan(const char *dir, Entry **list, size_t *n, uint64_t *bytes, int c
       /* Update staging must survive every automatic trim until the installer
        * consumes it. Size reporting and explicit clear still include it. */
       if (list && depth==0 && !strcmp(e->d_name,"atualizacao")) continue;
-      if (!scan(p,list,n,bytes,clear,depth+1)) ok=0;
+      if (!scan(p,list,n,cap,bytes,clear,depth+1)) ok=0;
       /* Retain empty cache directories: live writers reuse these paths. */
     } else if (clear) {
       if (unlink(p)) ok=0;
     } else if (S_ISREG(st.st_mode)) {
       *bytes+=(uint64_t)st.st_size;
       if (list) {
-        Entry *next=realloc(*list,(*n+1)*sizeof **list);
-        if (!next) { ok=0; break; }
-        *list=next;
-        snprintf(next[*n].path,sizeof next[*n].path,"%s",p);
-        next[*n].bytes=(uint64_t)st.st_size;
-        next[*n].used=st.st_mtime; (*n)++;
+        if (*n >= *cap) {
+          size_t ncap = *cap ? *cap * 2 : 128;
+          Entry *next = realloc(*list, ncap * sizeof **list);
+          if (!next) { ok=0; break; }
+          *list = next;
+          *cap = ncap;
+        }
+        snprintf((*list)[*n].path,sizeof (*list)[*n].path,"%s",p);
+        (*list)[*n].bytes=(uint64_t)st.st_size;
+        (*list)[*n].used=st.st_mtime; (*n)++;
       }
     }
   }
@@ -81,32 +86,32 @@ static int oldest(const void *a,const void *b) {
   return strcmp(x->path,y->path);
 }
 uint64_t nv_android_cache_size(void) {
-  uint64_t bytes=0; size_t n=0;
+  uint64_t bytes=0; size_t n=0, cap=0;
   pthread_mutex_lock(&lock);
-  scan(nv_android_cache_dir(),NULL,&n,&bytes,0,0);
+  scan(nv_android_cache_dir(),NULL,&n,&cap,&bytes,0,0);
   pthread_mutex_unlock(&lock); return bytes;
 }
 uint64_t nv_android_cache_size_all(void) {
   const char *root=getenv("NUVIO_CACHE_ROOT");
-  uint64_t bytes=0; size_t n=0;
+  uint64_t bytes=0; size_t n=0, cap=0;
   if (!root || !*root) return nv_android_cache_size();
   pthread_mutex_lock(&lock);
-  scan(root,NULL,&n,&bytes,0,0);
+  scan(root,NULL,&n,&cap,&bytes,0,0);
   pthread_mutex_unlock(&lock); return bytes;
 }
 void nv_android_cache_trim(uint64_t cap) {
-  Entry *list=NULL; size_t n=0; uint64_t bytes=0;
+  Entry *list=NULL; size_t n=0, lcap=0; uint64_t bytes=0;
   pthread_mutex_lock(&lock);
-  scan(nv_android_cache_dir(),&list,&n,&bytes,0,0);
+  scan(nv_android_cache_dir(),&list,&n,&lcap,&bytes,0,0);
   if (n>1) qsort(list,n,sizeof *list,oldest);
   for (size_t i=0;i<n && bytes>cap;i++)
     if (!unlink(list[i].path)) bytes-=list[i].bytes;
   free(list); pthread_mutex_unlock(&lock);
 }
 int nv_android_cache_clear(void) {
-  size_t n=0; uint64_t b=0;
+  size_t n=0, cap=0; uint64_t b=0;
   pthread_mutex_lock(&lock);
-  int ok=scan(nv_android_cache_dir(),NULL,&n,&b,1,0);
+  int ok=scan(nv_android_cache_dir(),NULL,&n,&cap,&b,1,0);
   pthread_mutex_unlock(&lock); return ok;
 }
 void nv_android_cache_touch(const char *p) { utime(p,NULL); }
@@ -115,10 +120,10 @@ void nv_android_cache_migrate(const char *data) {
   DIR *d=opendir(data); struct dirent *e;
   if (!d) return;
   while ((e=readdir(d))) if (nv_android_cache_name(e->d_name)) {
-    char p[1200]; struct stat st; size_t n=0; uint64_t b=0;
+    char p[1200]; struct stat st; size_t n=0, cap=0; uint64_t b=0;
     snprintf(p,sizeof p,"%s/%s",data,e->d_name);
     if (lstat(p,&st)) continue;
-    if (S_ISDIR(st.st_mode)) { scan(p,NULL,&n,&b,1,0); rmdir(p); }
+    if (S_ISDIR(st.st_mode)) { scan(p,NULL,&n,&cap,&b,1,0); rmdir(p); }
     else unlink(p);
   }
   closedir(d);
@@ -128,26 +133,57 @@ void nv_android_cache_migrate(const char *data) {
  * rename (images/catalogues). Enforce the same budget at both boundaries. */
 int __real_fclose(FILE *f);
 int __real_rename(const char *a,const char *b);
+static pthread_mutex_t trimGateLock = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t trimBytesPending;
+static time_t trimLastAt;
+#define NV_ANDROID_TRIM_MIN_BYTES (4ULL * 1024ULL * 1024ULL)
+#define NV_ANDROID_TRIM_INTERVAL_S 30
+
 static int cachePath(const char *p) {
   const char *root=nv_android_cache_dir(); size_t n=strlen(root);
   return n && !strncmp(p,root,n) && p[n]=='/';
 }
+static int isTempPath(const char *p) {
+  size_t n = strlen(p);
+  return (n >= 4 && !strcmp(p + n - 4, ".tmp")) ||
+         (n >= 8 && !strcmp(p + n - 8, ".parcial"));
+}
+static void maybeTrim(const char *p) {
+  struct stat st;
+  uint64_t sz = (lstat(p, &st) == 0 && S_ISREG(st.st_mode)) ? (uint64_t)st.st_size : 0;
+  time_t now = time(NULL);
+  int rodar = 0;
+  pthread_mutex_lock(&trimGateLock);
+  trimBytesPending += sz;
+  if (trimBytesPending >= NV_ANDROID_TRIM_MIN_BYTES ||
+      !trimLastAt || now - trimLastAt >= NV_ANDROID_TRIM_INTERVAL_S) {
+    trimBytesPending = 0;
+    trimLastAt = now;
+    rodar = 1;
+  }
+  pthread_mutex_unlock(&trimGateLock);
+  if (rodar) nv_android_cache_trim(NV_ANDROID_CACHE_BYTES);
+}
 int __wrap_fclose(FILE *f) {
-  char fd[64],p[1200];
-  snprintf(fd,sizeof fd,"/proc/self/fd/%d",fileno(f));
-  ssize_t n=readlink(fd,p,sizeof p-1); if(n>=0) p[n]=0;
-  int cached=n>=0 && cachePath(p);
-  int writing=(fcntl(fileno(f),F_GETFL)&O_ACCMODE)!=O_RDONLY;
-  int rc=__real_fclose(f);
-  if (cached && !rc) {
-    nv_android_cache_touch(p);
-    if (writing) nv_android_cache_trim(NV_ANDROID_CACHE_BYTES);
+  int fdNum = fileno(f);
+  int writing = fdNum >= 0 && (fcntl(fdNum, F_GETFL) & O_ACCMODE) != O_RDONLY;
+  char p[1200];
+  int cached = 0;
+  if (writing) {
+    char fd[64];
+    snprintf(fd, sizeof fd, "/proc/self/fd/%d", fdNum);
+    ssize_t n = readlink(fd, p, sizeof p - 1);
+    if (n >= 0) { p[n] = 0; cached = cachePath(p); }
+  }
+  int rc = __real_fclose(f);
+  if (cached && !rc && !isTempPath(p)) {
+    maybeTrim(p);
   }
   return rc;
 }
 int __wrap_rename(const char *a,const char *b) {
   int rc=__real_rename(a,b);
-  if (!rc && cachePath(b)) nv_android_cache_trim(NV_ANDROID_CACHE_BYTES);
+  if (!rc && cachePath(b) && !isTempPath(b)) maybeTrim(b);
   return rc;
 }
 #endif
