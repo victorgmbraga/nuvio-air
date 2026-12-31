@@ -227,6 +227,14 @@ async function idPublico(env, x, garantirPerfil) {
   return `pub:${pub}`;
 }
 
+const CORS_FALLBACK = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-headers": "authorization, content-type, x-nuvio-auth, x-nuvio-perfil, if-none-match",
+  "access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
+  "cross-origin-resource-policy": "cross-origin",
+  "access-control-expose-headers": "etag",
+};
+
 // --- GET /v1/feed ------------------------------------------------------------------
 
 export async function rotaFeed(env, quem, url, req, h, garantirPerfil) {
@@ -252,7 +260,10 @@ export async function rotaFeed(env, quem, url, req, h, garantirPerfil) {
   // e muda a contagem, entao a TV nao fica com a lista velha num 304.
   const etag = `"f-${maior}-${linhas.length}"`;
   if (req.headers.get("if-none-match") === etag)
-    return new Response(null, { status: 304, headers: { etag } });
+    return new Response(null, {
+      status: 304,
+      headers: { etag, "cache-control": "private, no-cache", ...(h.CORS || CORS_FALLBACK) },
+    });
   const itens = [];
   for (const g of agruparFeed(linhas)) {
     if (itens.length >= FEED_MAX) break;

@@ -212,12 +212,12 @@ async function assinaturaNuvio(token, env, t) {
         !Number.isFinite(claims.exp) || claims.exp <= t || !Number.isFinite(claims.iat))) return RECUSADO;
   } catch { return RECUSADO; }
   const url = env.NUVIO_JWKS_URL || `${env.SUPABASE_URL}/auth/v1/.well-known/jwks.json`;
-  let chaves;
+  let chaves, keys;
   try {
     let cache = jwksMemoria.get(url);
     if (!cache || cache.expira <= t) {
       cache = await env.DB.prepare("SELECT chaves, expira, rebusca FROM nuvio_jwks WHERE url = ?").bind(url).first();
-      if (cache?.chaves) cache.chaves = JSON.parse(cache.chaves);
+      if (cache?.chaves) { cache.chaves = JSON.parse(cache.chaves); cache.keys = new Map(); }
     }
     const vigente = cache?.expira > t;
     const conhecida = vigente && cache.chaves.some(k => k.kid === header.kid);
@@ -236,21 +236,31 @@ async function assinaturaNuvio(token, env, t) {
         typeof k.kid === "string" && (!k.alg || k.alg === "ES256") && (!k.use || k.use === "sig") &&
         (!k.key_ops || k.key_ops.includes("verify")) && !k.d);
       if (!chaves.length) return null;
-      // Validar o formato antes de guardar: chave malformada e indisponibilidade.
-      for (const k of chaves) await crypto.subtle.importKey("jwk", k, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
-      cache = { chaves, expira: t + NUVIO_TTL, rebusca: vigente ? t : (cache?.rebusca || 0) };
+      // Validar o formato antes de guardar e ja cachear as CryptoKeys por kid.
+      const importadas = new Map();
+      for (const k of chaves) {
+        const key = await crypto.subtle.importKey("jwk", k, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+        importadas.set(k.kid, key);
+      }
+      cache = { chaves, keys: importadas, expira: t + NUVIO_TTL, rebusca: vigente ? t : (cache?.rebusca || 0) };
       await env.DB.prepare("INSERT INTO nuvio_jwks (url, chaves, expira, rebusca) VALUES (?, ?, ?, ?) " +
         "ON CONFLICT(url) DO UPDATE SET chaves = excluded.chaves, expira = excluded.expira, rebusca = excluded.rebusca")
         .bind(url, JSON.stringify(chaves), cache.expira, cache.rebusca).run();
     }
+    if (!cache.keys) cache.keys = new Map();
     jwksMemoria.set(url, cache);
     chaves = cache.chaves;
+    keys = cache.keys;
   } catch { return null; }
   if (header.alg !== "ES256") return RECUSADO;
   const chave = chaves.find(k => k.kid === header.kid);
   if (!chave) return RECUSADO;
   try {
-    const key = await crypto.subtle.importKey("jwk", chave, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+    let key = keys.get(header.kid);
+    if (!key) {
+      key = await crypto.subtle.importKey("jwk", chave, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+      keys.set(header.kid, key);
+    }
     const ok = await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key,
       jwtBytes(partes[2]), new TextEncoder().encode(partes[0] + "." + partes[1]));
     return ok ? claims : RECUSADO;
@@ -732,7 +742,7 @@ async function rotaEnviar(env, quem, corpo) {
 
 export async function rotaReceber(env, quem, url, req) {
   const desde = Math.max(0, parseInt(url.searchParams.get("desde") || "0", 10) || 0);
-  const r = await env.DB.prepare(
+  const qItens = env.DB.prepare(
     // `deAvatar` sai do JOIN e nao da linha de `rec`: a foto e de QUEM MANDOU,
     // nao da recomendacao, e copia-la para dentro de `rec` deixaria a TV
     // mostrando a foto velha de um amigo que trocou a dele.
@@ -744,16 +754,26 @@ export async function rotaReceber(env, quem, url, req) {
     "r.terminou, r.reacao, r.resposta, r.respondido " +
     "FROM rec r LEFT JOIN pessoa p ON p.id = r.de " +
     "WHERE r.para = ? AND r.id > ? ORDER BY r.id DESC LIMIT 50"
-  ).bind(quem.id, desde).all();
-  const itens = r.results || [];
+  ).bind(quem.id, desde);
   // O ESTADO DE "ASSISTIDA"/RESPOSTA DE TODAS AS RECS, nao so das novas: `desde`
   // so entrega ids novos, e uma rec respondida em OUTRA TV tem id velho. Vai
   // sem o cartaz (a TV ja tem), limitado ao que o cliente guarda (120).
-  const rs = await env.DB.prepare(
+  const qResp = env.DB.prepare(
     "SELECT id, terminou, reacao, resposta, respondido FROM rec " +
     "WHERE para = ? AND (terminou = 1 OR respondido > 0 OR reacao IS NOT NULL) " +
     "ORDER BY id DESC LIMIT 120"
-  ).bind(quem.id).all();
+  ).bind(quem.id);
+  let r, rs;
+  if (typeof env.DB.batch === "function") {
+    const lote = await env.DB.batch([qItens, qResp]);
+    if (Array.isArray(lote) && lote.length === 2 && lote[0]?.results && lote[1]?.results) {
+      [r, rs] = lote;
+    }
+  }
+  if (!r || !rs) {
+    [r, rs] = await Promise.all([qItens.all(), qResp.all()]);
+  }
+  const itens = r.results || [];
   const respostas = (rs.results || []).map((x) => ({
     id: x.id, terminou: x.terminou ? 1 : 0,
     reacao: x.reacao === null || x.reacao === undefined ? null : x.reacao,
@@ -780,7 +800,7 @@ export async function rotaReceber(env, quem, url, req) {
     // access-control-allow-origin e recusada pelo navegador antes de chegar
     // ao codigo que compara o status. A sondagem de 304 (o caso comum, "nada
     // novo") era exatamente o caminho sem CORS; so o 200 com corpo tinha.
-    return new Response(null, { status: 304, headers: { etag, ...CORS } });
+    return new Response(null, { status: 304, headers: { etag, "cache-control": "private, no-cache", ...CORS } });
   }
   return json({ cursor: maiorId, novas: naoVistas, itens, respostas, travaRev: tRev }, 200, { etag });
 }
@@ -1078,7 +1098,7 @@ export default {
     }
 
     const quem = { ...(await registrar(env, quemBruto)), bruto: quemBruto.bruto || quemBruto.id };
-    const h = { json, erro, agora, limparTexto, limpar };
+    const h = { json, erro, agora, limparTexto, limpar, CORS };
     // Ids antigos (de antes de uma fusao) que TVs guardaram viram o id vivo.
     await canonizarEntrada(env, corpo, url);
 
