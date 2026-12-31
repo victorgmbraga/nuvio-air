@@ -16,8 +16,9 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Collections
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
 // DOWNLOAD EM VARIAS CONEXOES PARA ARQUIVO DE VIDEO PROGRESSIVO (MKV/MP4).
@@ -101,6 +102,7 @@ class ParaleloDataSource(
     // Injetaveis para os testes de falha/cancelamento; producao usa a rede real.
     private val novaConexao: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection },
     private val dormir: (Long) -> Unit = { Thread.sleep(it) },
+    private val poucaRam: Boolean = false,
 ) : BaseDataSource(true) {
 
     // ESTATISTICAS AO VIVO (src/estatvivo.h, via NvPlayer.nativeStats): o que
@@ -124,12 +126,23 @@ class ParaleloDataSource(
         const val CONEXOES = 4
         const val PEDACO = 4 shl 20           // 4 MB por pedido
         private const val ADIANTE = 3         // pedacos em voo por conexao
+        private const val ADIANTE_POUCA_RAM = 1 // menos buffers em aparelhos com pouca RAM
         private const val TENTATIVAS = 3
         private val ESPERA_TENTATIVA_MS = longArrayOf(250L, 750L)
         // O primeiro pedido e menor: a imagem nao espera 4 MB chegarem.
         private const val PRIMEIRO = 1 shl 20
         // Menor pedaco do FIM DO ARQUIVO (ver `cauda` em abrir).
         private const val PEDACO_CAUDA_MIN = 128 shl 10
+
+        // Pool compartilhado entre aberturas/seeks: evita destruir e recriar
+        // threads a cada seek, mas devolve todas apos 30 s de ociosidade.
+        private val poolCompartilhado: ThreadPoolExecutor = ThreadPoolExecutor(
+            CONEXOES, CONEXOES, 30L, TimeUnit.SECONDS,
+            LinkedBlockingQueue<Runnable>(),
+            java.util.concurrent.ThreadFactory { r ->
+                Thread(r, "nuvio-paralelo").apply { isDaemon = true }
+            }
+        ).apply { allowCoreThreadTimeOut(true) }
 
         // Manifesto e segmento de streaming adaptativo: conexao unica.
         fun serve(uri: Uri): Boolean {
@@ -161,7 +174,10 @@ class ParaleloDataSource(
         private var atual: DataSource? = null
         private val ouvintes = ArrayList<androidx.media3.datasource.TransferListener>()
         override fun open(dataSpec: DataSpec): Long {
-            val d = if (serve(dataSpec.uri)) ParaleloDataSource(ua, props, medidor = medidor, token = token, destinos = destinos).also { p ->
+            val d = if (serve(dataSpec.uri)) ParaleloDataSource(
+                ua, props, medidor = medidor, token = token, destinos = destinos,
+                poucaRam = NvPlayer.poucaRamAparelho
+            ).also { p ->
                 for (o in ouvintes) p.addTransferListener(o)
             } else unica
             atual = d
@@ -187,6 +203,7 @@ class ParaleloDataSource(
     private val pedidos = HashMap<Long, Future<ByteArray>>()   // inicio do pedaco -> dados
     private var proximoPedido = 0L
     private var pedacoAtual = pedaco
+    private val adiante = if (poucaRam) ADIANTE_POUCA_RAM else ADIANTE
     private var buf: ByteArray? = null
     private var bufIni = 0L
     // Conexao unica: servidor sem Range, ou arquivo pequeno.
@@ -438,17 +455,25 @@ class ParaleloDataSource(
             pedacoAtual = ((resto + outras - 1) / outras)
                 .coerceIn(PEDACO_CAUDA_MIN.toLong(), pedaco.toLong()).toInt()
             proximoPedido = sondaFim
-            exec = Executors.newFixedThreadPool(conexoes)
+            exec = poolCompartilhado
             encher()
         }
-        val primeiro = try { lerTudo(c, if (cauda) sondaFim - pos else -1L) } finally { desconectar(c) }
+        var manterSonda = false
+        val primeiro = try {
+            val d = lerTudo(c, if (cauda) sondaFim - pos else -1L)
+            conferirCancelamento()
+            if (!cauda) manterSonda = true
+            d
+        } finally {
+            if (manterSonda) ativas.remove(c) else desconectar(c)
+        }
         if (cauda && primeiro.size.toLong() != sondaFim - pos)
             throw IOException("sonda curta: ${primeiro.size} de ${sondaFim - pos}")
         bufIni = pos
         buf = primeiro
         if (!cauda) {
             proximoPedido = pos + primeiro.size
-            exec = Executors.newFixedThreadPool(conexoes)
+            exec = poolCompartilhado
             encher()
         }
         aberto = true
@@ -461,31 +486,70 @@ class ParaleloDataSource(
     // `limite` >= 0: para ali (o resto da resposta fica para quem desconectar).
     private fun lerTudo(c: HttpURLConnection, limite: Long = -1L): ByteArray {
         val esperado = c.contentLengthLong
-        val cap = if (limite >= 0) limite else if (esperado > 0) esperado else pedaco.toLong()
-        val out = java.io.ByteArrayOutputStream(cap.toInt())
         val origem = PassivoMedidor.origemDe(c.url)
         conferirCancelamento()
+        val alvo = when {
+            limite in 0L..Int.MAX_VALUE.toLong() -> limite.toInt()
+            limite < 0L && esperado in 1L..Int.MAX_VALUE.toLong() -> esperado.toInt()
+            else -> -1
+        }
         c.inputStream.use { inp ->
-            val tmp = ByteArray(64 * 1024)
-            while (limite < 0 || out.size() < limite) {
+            if (alvo >= 0) {
+                val dst = ByteArray(alvo)
+                var lido = 0
+                while (lido < alvo) {
+                    conferirCancelamento()
+                    val quero = minOf(64 * 1024, alvo - lido)
+                    val n = inp.read(dst, lido, quero)
+                    conferirCancelamento()
+                    if (n < 0) return if (lido == alvo) dst else dst.copyOf(lido)
+                    lido += n
+                    medidor?.bytes(token, origem, n)
+                    Estat.bytes.addAndGet(n.toLong())
+                }
+                if (limite >= 0L) return dst
+                // Confere EOF para que o HttpURLConnection devolva o socket ao pool keep-alive.
                 conferirCancelamento()
-                val quero = if (limite < 0) tmp.size else minOf(tmp.size.toLong(), limite - out.size()).toInt()
-                val n = inp.read(tmp, 0, quero)
+                val extra = inp.read()
+                conferirCancelamento()
+                if (extra < 0) return dst
+                val out = java.io.ByteArrayOutputStream(alvo + 64 * 1024)
+                out.write(dst)
+                out.write(extra)
+                medidor?.bytes(token, origem, 1)
+                Estat.bytes.addAndGet(1L)
+                val tmp = ByteArray(64 * 1024)
+                while (true) {
+                    conferirCancelamento()
+                    val n = inp.read(tmp, 0, tmp.size)
+                    conferirCancelamento()
+                    if (n < 0) break
+                    out.write(tmp, 0, n)
+                    medidor?.bytes(token, origem, n)
+                    Estat.bytes.addAndGet(n.toLong())
+                }
+                return out.toByteArray()
+            }
+            val out = java.io.ByteArrayOutputStream(pedaco)
+            val tmp = ByteArray(64 * 1024)
+            while (true) {
+                conferirCancelamento()
+                val n = inp.read(tmp, 0, tmp.size)
                 conferirCancelamento()
                 if (n < 0) break
                 out.write(tmp, 0, n)
                 medidor?.bytes(token, origem, n)
                 Estat.bytes.addAndGet(n.toLong())
             }
+            return out.toByteArray()
         }
-        return out.toByteArray()
     }
 
-    // Mantem ate conexoes * ADIANTE pedacos pedidos a frente da leitura.
+    // Mantem ate conexoes * adiante pedacos pedidos a frente da leitura.
     private fun encher() {
         val ex = exec ?: return
         val u = urlFinal ?: return
-        while (pedidos.size < conexoes * ADIANTE && proximoPedido < fim) {
+        while (pedidos.size < conexoes * adiante && proximoPedido < fim) {
             val ini = proximoPedido
             val ult = minOf(fim, ini + pedacoAtual) - 1
             pedidos[ini] = ex.submit<ByteArray> { baixar(u, ini, ult) }
@@ -502,17 +566,22 @@ class ParaleloDataSource(
             medidor?.inicio(token)
             Estat.conexoes.incrementAndGet()
             var c: HttpURLConnection? = null
+            var manter = false
             try {
                 c = conectar(u, ini, ult)
                 if (c.responseCode != 206) throw IOException("HTTP ${c.responseCode} no pedaco $ini-$ult")
                 val d = lerTudo(c)
                 if (d.size.toLong() != ult - ini + 1) throw IOException("pedaco curto: ${d.size} de ${ult - ini + 1}")
+                conferirCancelamento()
+                manter = true
                 return d
             } catch (e: IOException) {
                 ultimoErro = e
                 if (foiCancelado(e)) throw cancelado(e)
             } finally {
-                desconectar(c)
+                // No sucesso ate EOF o InputStream fechado em lerTudo devolve o
+                // socket TCP/TLS ao pool keep-alive; so desconecta em erro/cancelamento.
+                if (manter) c?.let { ativas.remove(it) } else desconectar(c)
                 Estat.conexoes.decrementAndGet()
                 medidor?.fim(token)
             }
@@ -563,7 +632,6 @@ class ParaleloDataSource(
 
     override fun close() {
         fechado = true
-        exec?.shutdownNow()
         exec = null
         for (f in pedidos.values) f.cancel(true)
         pedidos.clear()
