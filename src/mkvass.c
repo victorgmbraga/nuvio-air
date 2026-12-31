@@ -348,6 +348,12 @@ typedef struct {
                            // ele passa da janela, o fio dorme SEM tocar a rede.
 } Ponto;
 
+typedef struct {
+  Off  cluster;
+  long rel;
+  int  idx;
+} RelIdx;
+
 // Varredura sem Cues nenhum: trecho ja lido, em bytes e em tempo de midia.
 typedef struct { Off b0, b1; double t0, t1; } Cob;
 // Janela de bytes da varredura: [ini, ini+n) do arquivo, num buffer so.
@@ -558,6 +564,9 @@ typedef struct {
   long     t0, ultEntrega; // ms monotonicos: pedido, ultima entrega
   long     refUltima; int refColhidos; // snapshot so quando houve progresso
   int      eventosEntregues, primeiraFala;
+  int      nEventos;       // contador incremental de eventos no corpo
+  RelIdx  *relIdx;         // indice ordenado por (cluster, rel) para relJaColhido
+  int      relIdxN;
   double   posRef;         // playhead quando o grupo foi pedido (medida)
   int      atrasados, perdidos, palpites, palpitesFalhos;
   long     redeMs, redeMaxMs, redeN;   // latencia dos Ranges (medida)
@@ -1193,6 +1202,7 @@ static int anexarTexto(Fio *f, const unsigned char *dados, long n, double ini, d
   if (!temTexto) { free(linha); return 0; }
   linha[w++] = '\n'; linha[w] = 0;
   k = corpoAnexar(f, linha, w);
+  if (k) f->nEventos++;
   free(linha);
   return (int)k;
 }
@@ -1281,6 +1291,7 @@ static int anexarEvento(Fio *f, const unsigned char *dados, long n,
   }
   linha[w++] = '\n'; linha[w] = 0;
   k = corpoAnexar(f, linha, w);
+  if (k) f->nEventos++;
   free(linha);
   return (int)k;
 }
@@ -2022,6 +2033,7 @@ static int acharPrimeiroCluster(Fio *f) {
 static int armarVarredura(Fio *f, ClVarre *v, int n, int encadeia) {
   int i, k = 0;
   qsort(v, (size_t)n, sizeof *v, cmpClVarre);
+  free(f->relIdx); f->relIdx = NULL; f->relIdxN = 0;
   free(f->pontos);
   f->pontos = calloc((size_t)n, sizeof *f->pontos);
   if (!f->pontos) { f->nPontos = 0; return 0; }
@@ -2668,13 +2680,48 @@ static void posicionarVarredura(Fio *f, double pos) {
 // guardando o cursor para retomar dali. Devolve 1 quando terminou o trecho,
 // 3 quando parou na janela (ou a troca de faixa interrompeu), 0 se a rede
 // falhou, -2 numa resposta curta.
+static int cmpRelIdx(const void *a, const void *b) {
+  const RelIdx *x = a, *y = b;
+  if (x->cluster != y->cluster) return x->cluster < y->cluster ? -1 : 1;
+  return x->rel < y->rel ? -1 : x->rel > y->rel;
+}
+
 // Pelo indice: o bloco no offset `rel` dos dados do Cluster `pos` ja veio pelo
 // CueRelativePosition de outro ponto. Ler o Cluster inteiro nao o repete.
-static int relJaColhido(const Fio *f, Off pos, long rel) {
-  int k;
-  if (f->varredura) return 0;
-  for (k = 0; k < f->nPontos; k++)
-    if (f->pontos[k].cluster == pos && f->pontos[k].rel == rel && f->pontos[k].colhido == 1) return 1;
+static int relJaColhido(Fio *f, Off pos, long rel) {
+  int lo, hi, k;
+  if (f->varredura || f->nPontos <= 0) return 0;
+  if (!f->relIdx || f->relIdxN != f->nPontos) {
+    RelIdx *idx = malloc((size_t)f->nPontos * sizeof *idx);
+    if (idx) {
+      for (k = 0; k < f->nPontos; k++) {
+        idx[k].cluster = f->pontos[k].cluster;
+        idx[k].rel = f->pontos[k].rel;
+        idx[k].idx = k;
+      }
+      qsort(idx, (size_t)f->nPontos, sizeof *idx, cmpRelIdx);
+      free(f->relIdx);
+      f->relIdx = idx;
+      f->relIdxN = f->nPontos;
+    } else {
+      for (k = 0; k < f->nPontos; k++)
+        if (f->pontos[k].cluster == pos && f->pontos[k].rel == rel && f->pontos[k].colhido == 1) return 1;
+      return 0;
+    }
+  }
+  lo = 0; hi = f->relIdxN;
+  while (lo < hi) {
+    int m = lo + (hi - lo) / 2;
+    if (f->relIdx[m].cluster < pos ||
+        (f->relIdx[m].cluster == pos && f->relIdx[m].rel < rel))
+      lo = m + 1;
+    else
+      hi = m;
+  }
+  while (lo < f->relIdxN && f->relIdx[lo].cluster == pos && f->relIdx[lo].rel == rel) {
+    if (f->pontos[f->relIdx[lo].idx].colhido == 1) return 1;
+    lo++;
+  }
   return 0;
 }
 
@@ -3126,7 +3173,7 @@ static int entregarCorpoSeAtual(Fio *f, const char *corpo) {
   return ok;
 }
 
-static int contarEventos(const Fio *f) {
+static int contarEventosCorpo(const Fio *f) {
   int n = 0; const char *p = f->corpo;
   const char *marca = f->texto ? " --> " : "\nDialogue: ";
   size_t passo = strlen(marca);
@@ -3229,7 +3276,7 @@ static void entregar(Fio *f) {
   if (f->entregas < 0) { f->sujo = 0; return; }
   if (!entregarCorpoSeAtual(f, f->corpo)) return;
   f->sujo = 0; f->ultEntrega = agoraMs();
-  n = contarEventos(f);
+  n = f->nEventos;
   if (n > 0 && !f->primeiraFala) {
     f->primeiraFala = 1;
     printf("[mkvass] primeira entrega com fala: %d eventos, %ld ms desde a escolha (playhead %.1f s, %ld Ranges)\n",
@@ -3244,8 +3291,9 @@ static int restaurarParcial(Fio *f, const char *sc) {
   const char *bits = sc + strlen(MARCA_PARCIAL), *nl = strchr(bits, '\n');
   int i;
   if (!nl || (int)(nl - bits) != f->nPontos) return 0;   // indice mudou: ignora
-  free(f->corpo); f->corpo = NULL; f->corpoTam = f->corpoCap = 0;
+  free(f->corpo); f->corpo = NULL; f->corpoTam = f->corpoCap = 0; f->nEventos = 0;
   if (!corpoAnexar(f, nl + 1, strlen(nl + 1))) return 0;
+  f->nEventos = contarEventosCorpo(f);
   f->nColhidos = 0;
   for (i = 0; i < f->nPontos; i++) {
     f->pontos[i].colhido = bits[i] == '1' ? 1 : 0;
@@ -3356,6 +3404,7 @@ static void despejar(Fio *f, double pos) {
     char *nl = memchr(l, '\n', (size_t)(fim - l)), *prox = nl ? nl + 1 : fim;
     double t = inicioDaLinha(l, prox);
     if (t < 0.0 || (t >= ta && t < tb)) { if (w != l) memmove(w, l, (size_t)(prox - l)); w += prox - l; }
+    else if (f->nEventos > 0) f->nEventos--;
     l = prox;
   }
   f->corpoTam = (size_t)(w - f->corpo);
@@ -3812,7 +3861,7 @@ fim:
   pthread_cond_broadcast(&estadoDoFio(f)->sinal);
   pthread_mutex_unlock(&estadoDoFio(f)->trava);
   soltarPendentes(f); free(f->pend); pgs_liberar(f->pgs);
-  free(f->pontos); free(f->corpo); liberarFontes(f); soltarEstado(f->dono); free(f);
+  free(f->relIdx); free(f->pontos); free(f->corpo); liberarFontes(f); soltarEstado(f->dono); free(f);
   return NULL;
 }
 

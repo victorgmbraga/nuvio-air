@@ -23,6 +23,8 @@ void teste_glDeleteTextures(GLsizei n, const GLuint *t) { (void)n; (void)t; }
 void teste_glBindTexture(GLenum a, GLuint t) { (void)a; (void)t; }
 void teste_glTexImage2D(GLenum a, GLint b, GLint c, GLsizei w, GLsizei h, GLint d, GLenum e, GLenum f, const void *p) {
   (void)a; (void)b; (void)c; (void)w; (void)h; (void)d; (void)e; (void)f; (void)p; uploads++; }
+void teste_glTexSubImage2D(GLenum a, GLint b, GLint x, GLint y, GLsizei w, GLsizei h, GLenum e, GLenum f, const void *p) {
+  (void)a; (void)b; (void)x; (void)y; (void)w; (void)h; (void)e; (void)f; (void)p; uploads++; }
 void teste_glTexParameteri(GLenum a, GLenum b, GLint c) { (void)a; (void)b; (void)c; }
 float gfx_tex_aspect_atual;
 void gfx_tex_esquecer(GLuint tex) { (void)tex; }

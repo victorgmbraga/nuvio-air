@@ -133,6 +133,7 @@ typedef struct {
 
 typedef struct {
   AssCpuImage *images;
+  unsigned char *arena;  // bloco contiguo para todos os bitmaps deste quadro
   int count;
   unsigned generation, serial;
   size_t bytes;
@@ -178,6 +179,17 @@ static ASS_Track *assTrack;
 static unsigned assTrackGeracao;
 static AssTex *assTex;
 static int assTexCap;
+static unsigned char *assRgbaScratch;
+static size_t assRgbaScratchCap;
+
+static int ass_telemetria_ativa(void) {
+  static int modo = -1;
+  if (modo < 0) {
+    const char *e = getenv("NUVIO_ASS_DEBUG");
+    modo = (e && e[0] && strcmp(e, "0") != 0) ? 1 : 0;
+  }
+  return modo;
+}
 static int assTexResetar;
 static int assFrameW, assFrameH;
 /* AREA DO VIDEO. O libass desenhava num quadro 1920x1080 fixo, como se o video
@@ -523,8 +535,7 @@ static void ass_iniciar_locked(int sistema) {
 }
 
 static void ass_frame_liberar(AssCpuFrame *frame) {
-  int i;
-  for (i = 0; i < frame->count; i++) free(frame->images[i].bitmap);
+  free(frame->arena);
   free(frame->images);
   memset(frame, 0, sizeof *frame);
 }
@@ -532,15 +543,23 @@ static void ass_frame_liberar(AssCpuFrame *frame) {
 static int ass_frame_copiar(ASS_Image *im, AssCpuFrame *out) {
   ASS_Image *p;
   int n = 0, i = 0;
-  size_t total = 0;
+  size_t total = 0, off = 0;
   memset(out, 0, sizeof *out);
   for (p = im; p; p = p->next) {
-    if (p->bitmap && p->w > 0 && p->h > 0 && p->stride >= p->w) n++;
+    size_t bytes;
+    if (!p->bitmap || p->w <= 0 || p->h <= 0 || p->stride < p->w) continue;
+    n++;
     if (n > 4096) return 0;
+    bytes = (size_t)p->w * (size_t)p->h;
+    /* Mantem o snapshot CPU de cada frame abaixo de 16 MiB. O quadro atual e
+     * o pronto podem coexistir por um instante, portanto o teto total e 32 MiB. */
+    if (bytes > 16u * 1024u * 1024u - total) return 0;
+    total += bytes;
   }
   if (n) {
     out->images = calloc((size_t)n, sizeof *out->images);
-    if (!out->images) return 0;
+    out->arena = total ? (unsigned char *)malloc(total) : NULL;
+    if (!out->images || (total && !out->arena)) { ass_frame_liberar(out); return 0; }
     out->count = n;
   }
   for (p = im; p; p = p->next) {
@@ -549,21 +568,15 @@ static int ass_frame_copiar(ASS_Image *im, AssCpuFrame *out) {
     int y;
     if (!p->bitmap || p->w <= 0 || p->h <= 0 || p->stride < p->w) continue;
     bytes = (size_t)p->w * (size_t)p->h;
-    /* Mantem o snapshot CPU de cada frame abaixo de 16 MiB. O quadro atual e
-     * o pronto podem coexistir por um instante, portanto o teto total e 32 MiB. */
-    if (bytes > 16u * 1024u * 1024u - total) {
-      ass_frame_liberar(out); return 0;
-    }
     dst = &out->images[i];
-    dst->bitmap = malloc(bytes);
-    if (!dst->bitmap) { ass_frame_liberar(out); return 0; }
+    dst->bitmap = out->arena + off;
     dst->x = p->dst_x; dst->y = p->dst_y;
     dst->w = p->w; dst->h = p->h; dst->stride = p->w;
     dst->type = p->type; dst->color = p->color;
     for (y = 0; y < p->h; y++)
       memcpy(dst->bitmap + (size_t)y * (size_t)p->w,
              p->bitmap + (size_t)y * (size_t)p->stride, (size_t)p->w);
-    total += bytes; i++;
+    off += bytes; i++;
   }
   out->count = i; out->bytes = total;
   return 1;
@@ -735,12 +748,14 @@ static void *ass_worker_loop(void *unused) {
         pronto = ass_frame_copiar(images, &frame);
         frame.ms = t; frame.inicioMax = -1;
         frame.ox = ox; frame.oy = oy; frame.k = k;
-        { int i;
+        if (ass_telemetria_ativa()) {
+          int i;
           for (i = 0; i < assTrack->n_events; i++) {
             long long ini = assTrack->events[i].Start;
             if (ini <= t && ini + assTrack->events[i].Duration > t && ini > frame.inicioMax)
               frame.inicioMax = ini;
-          } }
+          }
+        }
       }
     }
     pthread_mutex_unlock(&assTrava);
@@ -798,6 +813,7 @@ static void ass_apagar_texturas_locked(void) {
     assTex[i].w = assTex[i].h = 0;
   }
   free(assTex); assTex = NULL; assTexCap = 0;
+  free(assRgbaScratch); assRgbaScratch = NULL; assRgbaScratchCap = 0;
   assTexSerial = 0;
 }
 
@@ -818,7 +834,7 @@ static int ass_reservar_texturas_locked(int slot) {
 }
 
 static GLuint ass_textura_locked(int slot, const AssCpuImage *im) {
-  int x, y;
+  int x, y, nova = 0;
   unsigned char *rgba;
   unsigned color = im->color;
   unsigned r = (color >> 24) & 255u;
@@ -833,14 +849,22 @@ static GLuint ass_textura_locked(int slot, const AssCpuImage *im) {
 
   if (slot < 0 || !im->bitmap || !im->w || !im->h ||
       !ass_reservar_texturas_locked(slot)) return 0;
-  if (!assTex[slot].tex) glGenTextures(1, &assTex[slot].tex);
-  rgba = (unsigned char *)malloc(bytes);
-  if (!rgba) return 0;
+  if (!assTex[slot].tex) {
+    glGenTextures(1, &assTex[slot].tex);
+    nova = 1;
+  }
+  if (bytes > assRgbaScratchCap) {
+    unsigned char *nv = (unsigned char *)realloc(assRgbaScratch, bytes);
+    if (!nv) return 0;
+    assRgbaScratch = nv;
+    assRgbaScratchCap = bytes;
+  }
+  rgba = assRgbaScratch;
   for (y = 0; y < im->h; y++) {
     const unsigned char *src = im->bitmap + (size_t)y * (size_t)im->stride;
-    for (x = 0; x < im->w; x++) {
+    unsigned char *dst = rgba + (size_t)y * (size_t)im->w * 4u;
+    for (x = 0; x < im->w; x++, dst += 4) {
       unsigned a = ((unsigned)src[x] * opacidade + 127u) / 255u;
-      unsigned char *dst = rgba + ((size_t)y * (size_t)im->w + (size_t)x) * 4u;
       dst[0] = (unsigned char)r;
       dst[1] = (unsigned char)g;
       dst[2] = (unsigned char)b;
@@ -848,15 +872,21 @@ static GLuint ass_textura_locked(int slot, const AssCpuImage *im) {
     }
   }
   glBindTexture(GL_TEXTURE_2D, assTex[slot].tex);
-  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, im->w, im->h, 0,
-               GL_RGBA, GL_UNSIGNED_BYTE, rgba);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  if (!nova && assTex[slot].w == im->w && assTex[slot].h == im->h) {
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, im->w, im->h,
+                    GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+  } else {
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, im->w, im->h, 0,
+                 GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    if (nova) {
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+    assTex[slot].w = im->w; assTex[slot].h = im->h;
+  }
   gfx_tex_esquecer(0);
-  free(rgba);
-  assTex[slot].w = im->w; assTex[slot].h = im->h;
   return assTex[slot].tex;
 }
 
@@ -1237,7 +1267,9 @@ static double ass_mono(void) {
 /* Medidas por quadro desenhado, sob assFilaTrava. `agora` e o relogio do
  * video em ms (o mesmo que foi pedido ao libass). */
 static void ass_medir_locked(long long agora, int temTexto, long long inicioMax) {
-  double m = ass_mono();
+  double m;
+  if (!ass_telemetria_ativa()) return;
+  m = ass_mono();
   assMed.quadros++;
   if (temTexto) {
     if (!assMed.textoAnterior && assMed.ultimoTextoMs &&

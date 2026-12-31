@@ -15,6 +15,7 @@ static pthread_mutex_t trava = PTHREAD_MUTEX_INITIALIZER;
 static LegendaCue *cues;
 static int nCues, ligada;
 static unsigned geracao;
+static char *corpoPendente; /* ASS pendente para extracao sob demanda quando libass esta ativo */
 // A MAIOR DURACAO DO ARQUIVO, e o motivo dela existir esta em legenda_cues:
 // com os blocos ordenados por INICIO, achar os que estao vivos num instante
 // exige olhar para tras — e sem saber ate onde, "para tras" e o arquivo
@@ -827,6 +828,7 @@ static void *baixar(void *u) {
   pthread_mutex_lock(&trava);
   if(p->g==geracao&&ligada){
     free(cues);cues=v;nCues=n;maiorDur=dur;v=NULL;
+    free(corpoPendente);corpoPendente=NULL;
     aceitarAss=ass ? 1 : plain ? 2 : 0;
     assrender_geracao(geracao);
   }
@@ -871,6 +873,7 @@ unsigned legenda_carregar_idioma(const char *url, const char *idioma, LegendaBai
     p->pre = downloadSessao(url);
   }
   ligada=1;p->g=++geracao;free(cues);cues=NULL;nCues=0;maiorDur=0;
+  free(corpoPendente);corpoPendente=NULL;
   pthread_mutex_unlock(&trava);
   assrender_geracao(p->g);
   assrender_limpar_fontes();
@@ -899,6 +902,7 @@ static unsigned definirCorpo(const char *corpo, int checar, unsigned dono) {
   pthread_mutex_lock(&trava);
   if(checar && geracao!=dono){ pthread_mutex_unlock(&trava); free(v); free(plain); return 0; }
   ligada=1;geracao++;g=geracao;free(cues);cues=v;nCues=n;maiorDur=dur;
+  free(corpoPendente);corpoPendente=NULL;
   pthread_mutex_unlock(&trava);
   assrender_geracao(g);
   assrender_limpar();
@@ -932,14 +936,27 @@ int legenda_ligada_em(unsigned dono) {
  * cai no caminho cheio: legenda desligada ou de outro dono e resposta de uma
  * faixa que ja saiu, e descarta. */
 int legenda_atualizar_corpo_se(const char *corpo, unsigned dono) {
-  LegendaCue *v=NULL; int n, i; double dur=0; int ass;
+  LegendaCue *v=NULL; int n, i; double dur=0; int ass; size_t tam;
   if(!corpo||!legenda_ligada_em(dono))return 0;
   ass=legenda_eh_ass(corpo);
+  if (ass && assrender_ativo()) {
+    tam = strlen(corpo);
+    char *copia = malloc(tam + 1u);
+    if (copia) memcpy(copia, corpo, tam + 1u);
+    pthread_mutex_lock(&trava);
+    if(!ligada||geracao!=dono){ pthread_mutex_unlock(&trava); free(copia); return 0; }
+    free(cues);cues=NULL;nCues=0;maiorDur=0;
+    free(corpoPendente);corpoPendente=copia;
+    pthread_mutex_unlock(&trava);
+    assrender_atualizar(corpo, tam, dono);
+    return 1;
+  }
   n=legenda_extrair(corpo,&v);
   for(i=0;i<n;i++){ double d=v[i].fim-v[i].inicio; if(d>dur)dur=d; }
   pthread_mutex_lock(&trava);
   if(!ligada||geracao!=dono){ pthread_mutex_unlock(&trava); free(v); return 0; }
   free(cues);cues=v;nCues=n;maiorDur=dur;
+  free(corpoPendente);corpoPendente=NULL;
   pthread_mutex_unlock(&trava);
   if (ass) assrender_atualizar(corpo, strlen(corpo), dono);
   return 1;
@@ -951,14 +968,31 @@ int legenda_atualizar_corpo_se(const char *corpo, unsigned dono) {
  * fala com outra fonte nesse intervalo) e reenviava as fontes: um pisca por
  * lote. Desligada (primeiro lote, ou apos uma troca), cai no caminho cheio. */
 void legenda_atualizar_corpo(const char *corpo) {
-  LegendaCue *v=NULL; int n, i; double dur=0; int ass, ok; unsigned g=0;
+  LegendaCue *v=NULL; int n, i; double dur=0; int ass, ok; unsigned g=0; size_t tam;
   if(!corpo)return;
   ass=legenda_eh_ass(corpo);
+  if (ass && assrender_ativo()) {
+    tam = strlen(corpo);
+    char *copia = malloc(tam + 1u);
+    if (copia) memcpy(copia, corpo, tam + 1u);
+    pthread_mutex_lock(&trava);
+    ok=ligada;
+    if(ok){
+      g=geracao;
+      free(cues);cues=NULL;nCues=0;maiorDur=0;
+      free(corpoPendente);corpoPendente=copia; copia=NULL;
+    }
+    pthread_mutex_unlock(&trava);
+    free(copia);
+    if(!ok){ legenda_definir_corpo(corpo); return; }
+    assrender_atualizar(corpo, tam, g);
+    return;
+  }
   n=legenda_extrair(corpo,&v);
   for(i=0;i<n;i++){ double d=v[i].fim-v[i].inicio; if(d>dur)dur=d; }
   pthread_mutex_lock(&trava);
   ok=ligada;
-  if(ok){ g=geracao; free(cues);cues=v;nCues=n;maiorDur=dur; v=NULL; }
+  if(ok){ g=geracao; free(cues);cues=v;nCues=n;maiorDur=dur; v=NULL; free(corpoPendente);corpoPendente=NULL; }
   pthread_mutex_unlock(&trava);
   if(!ok){ free(v); legenda_definir_corpo(corpo); return; }
   if (ass) assrender_atualizar(corpo, strlen(corpo), g);
@@ -968,6 +1002,7 @@ void legenda_desligar(void) {
   pthread_mutex_lock(&trava);
   preDescartar(i18n("legenda desligada"));
   ligada=0;geracao++;free(cues);cues=NULL;nCues=0;maiorDur=0;
+  free(corpoPendente);corpoPendente=NULL;
   pthread_mutex_unlock(&trava);
   assrender_geracao(geracao);
   assrender_limpar_fontes();
@@ -986,6 +1021,22 @@ int legenda_cues(double posSeg, int atrasoMs, LegendaCue *dst, int max) {
   int achados=0, i, k;
   if (!dst || max<=0) return 0;
   pthread_mutex_lock(&trava);
+  if (corpoPendente) {
+    char *pend = corpoPendente;
+    unsigned g = geracao;
+    corpoPendente = NULL;
+    pthread_mutex_unlock(&trava);
+    LegendaCue *v = NULL;
+    int n = legenda_extrair(pend, &v);
+    double dur = 0;
+    for (i = 0; i < n; i++) { double d = v[i].fim - v[i].inicio; if (d > dur) dur = d; }
+    free(pend);
+    pthread_mutex_lock(&trava);
+    if (ligada && geracao == g && !corpoPendente) {
+      free(cues); cues = v; nCues = n; maiorDur = dur; v = NULL;
+    }
+    free(v);
+  }
   k = primeiroDepois(t);
   // ANDA PARA TRAS e para no primeiro bloco que comecou antes da janela da
   // maior duracao do arquivo: dali para tras nao existe bloco que ainda possa
