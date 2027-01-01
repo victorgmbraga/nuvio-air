@@ -521,6 +521,8 @@ namespace NuvioTpk
         // Trocar so encontra `player` para soltar.
         Player primer;
         int primerGen;
+        public bool Tocando => Volatile.Read(ref player) != null;
+        public bool PrimeAtivo => Volatile.Read(ref primer) != null;
 
         public async void PrimeAudio(string arquivo)
         {

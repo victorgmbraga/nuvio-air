@@ -76,6 +76,10 @@
 // de tela cheia que ninguem via.
 #define NV_PAUSA_COBERTO NV_LOCAL
 
+// UM QUADRO POR ATUALIZACAO DA TELA (passotela.h): com a TV a 50 Hz o movimento sai em
+// passos iguais. So aqui porque so na S95D foi medido.
+#define NV_PASSO_TELA   NV_LOCAL
+
 // Textos novos, de telas que so esta build tem. As frases que falavam da conta sao
 // trocadas em i18n() (semconta_textos.h).
 #define NV_LOCAL_TXT_NOVO   "Cole o link do manifest.json do addon. Com \"Digitar pelo celular\" dá para colar vários de uma vez, separados por espaço."

@@ -50,6 +50,8 @@ namespace NuvioTpk
         [DllImport("libnuvio.so")] static extern void nv_tpk_log(string linha);
         [DllImport("libnuvio.so")] static extern void nv_tpk_ciclo(int memoria);
         [DllImport("libnuvio.so")] static extern void nv_tpk_foco(int tem);
+        [DllImport("libnuvio.so")] static extern void nv_tpk_passo_tela();
+        [DllImport("libnuvio.so")] static extern int nv_tpk_tela_lenta();
         [DllImport("libdl.so.2")] static extern IntPtr dlopen(string path, int flags);
         [DllImport("libdl.so.2")] static extern IntPtr dlerror();
         [DllImport("libcapi-appfw-application.so.0")] static extern IntPtr app_get_data_path();
@@ -71,7 +73,8 @@ namespace NuvioTpk
 
         // CANARIO (#137): toca res/silencio.mp4 pelo player do filme logo que a
         // janela sobe, para a TV tirar o audio do Samsung TV Plus que segue por
-        // baixo (ver Video.PrimeAudio). false = desliga, o host volta a ser o de
+        // baixo (ver Video.PrimeAudio). O clipe tem 29,97 quadros por segundo de proposito: a
+        // TV acompanha o video, e com um de 25 a tela caia para 50 Hz e ficava. false = desliga, o host volta a ser o de
         // antes. Espera PRIME_ESPERA_MS depois do gl.Show() para nao disputar
         // com a abertura.
         // CANARIO 7 (#195): desligado no 6.0/6.5. Suspeita (nao provada): o
@@ -194,7 +197,7 @@ namespace NuvioTpk
         GLView glView;
 #endif
         volatile bool fim;
-        NuiTimer vigia, prime;
+        NuiTimer vigia, prime, taxa;
         Video video;
 #if NV_TEXTO
         Texto texto;
@@ -339,6 +342,7 @@ namespace NuvioTpk
                 nv_tpk_config(-1, 0);
 #else
                 nv_tpk_config(50, 1);
+                if (JanelaUnica) { try { nv_tpk_passo_tela(); } catch (EntryPointNotFoundException) { } }
 #endif
                 if (nv_tpk_iniciar(arte, dados, W, H) != 0) throw new Exception("nv_tpk_iniciar failed");
             }
@@ -642,8 +646,38 @@ namespace NuvioTpk
                     return false;
                 };
                 prime.Start();
+                if (JanelaUnica) VigiaTaxa(arq);
             }
             catch (Exception e) { video?.Log("[audio] prime fail agendar " + e.GetType().Name + ": " + e.Message); }
+        }
+
+        // A TELA DE VOLTA A 60 HZ (src/passotela.h). Um video de 25 ou 50 quadros por segundo
+        // deixa a TV em 50 Hz mesmo depois de acabar. Sem video ha uns 6 s e com a tela lenta, o
+        // clipe mudo (29,97) toca de novo: ate duas vezes, e so depois de a tela voltar a 60
+        // ou de outro video ele tenta outra vez. A taxa so e medida na build sem conta.
+        void VigiaTaxa(string arq)
+        {
+            int livre = 0, tentativas = 0;
+            taxa = new NuiTimer(2000);
+            taxa.Tick += (s, e) =>
+            {
+                try
+                {
+                    if (fim || saindo || video == null) return false;
+                    if (pausado) { livre = 0; return true; }
+                    if (video.Tocando) { livre = 0; tentativas = 0; return true; }
+                    if (video.PrimeAtivo || ++livre < 3) return true;
+                    if (nv_tpk_tela_lenta() == 0) { tentativas = 0; return true; }
+                    if (tentativas >= 2) return true;
+                    tentativas++; livre = -3;   // a taxa e medida a cada 5 s: da tempo de ver o efeito
+                    Etapa("note tela lenta sem video: clipe de 60 Hz, tentativa " + tentativas);
+                    video.PrimeAudio(arq);
+                }
+                catch (EntryPointNotFoundException) { return false; }
+                catch (Exception ex) { Etapa("note taxa da tela " + ex.GetType().Name + ": " + ex.Message); }
+                return true;
+            };
+            taxa.Start();
         }
 
         // ================= VIGIA DO DESENHO (Tizen 9) =================

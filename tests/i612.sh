@@ -51,7 +51,7 @@ def function(marker):
     return s[a:end]
 # Use real EGL dispatch layout, with host-only scalar types/constants.
 (w/'EGL').mkdir()
-constants = set(re.findall(r'\bEGL_[A-Z0-9_]+', function('int nv_tpk_quadro(void)')))
+constants = set(re.findall(r'\bEGL_[A-Z0-9_]+', function('static int quadro(void) {')))
 constants.update(['EGL_FALSE', 'EGL_TRUE', 'EGL_SUCCESS', 'EGL_NO_DISPLAY'])
 header = '''#include <stdint.h>
 typedef void *EGLDisplay, *EGLSurface, *EGLContext, *EGLConfig, *EGLNativeDisplayType, *EGLNativeWindowType;
@@ -108,7 +108,7 @@ static void *fake_dlsym(void *h, const char *name) {
 #define dlopen fake_dlopen
 #define dlsym fake_dlsym
 #define dlerror fake_dlerror
-'''+function('int tpk_egl_carregar(void)')+'\n'+globals_text+'\n'+function('int nv_tpk_quadro(void)')+'''
+'''+function('int tpk_egl_carregar(void)')+'\n'+globals_text+'\n'+function('static int quadro(void) {')+'''
 int main(int argc, char **argv) {
   assert(argc == 2);
   snprintf(etapasArq, sizeof etapasArq, "%s/steps.txt", argv[1]);
@@ -134,11 +134,11 @@ int main(int argc, char **argv) {
     if (i==0) tpkEgl.GetCurrentDisplay=(void *)null_current;
     if (i==1) tpkEgl.GetCurrentSurface=(void *)null_surface;
     if (i==2) tpkEgl.GetCurrentContext=null_current;
-    assert(nv_tpk_quadro() == -1 && "missing EGL state must not reach handoff");
+    assert(quadro() == -1 && "missing EGL state must not reach handoff");
     assert(erro[0]);
   }
   ctx=EGL_NO_CONTEXT; contextoFalhou=0; erro[0]=0; tpkEgl.GetCurrentDisplay=display; tpkEgl.GetCurrentSurface=surface; tpkEgl.GetCurrentContext=context;
-  assert(nv_tpk_quadro() == 0 && "valid API9 startup waits for app frame");
+  assert(quadro() == 0 && "valid API9 startup waits for app frame");
   puts("PASS: absent EGL state rejected; valid API9 startup preserved");
   char lines[4096] = {0};
   FILE *f = fopen(etapasArq, "r"); assert(f);

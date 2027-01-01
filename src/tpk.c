@@ -30,6 +30,8 @@
 #include "player.h"
 #include "cdnlink.h"
 #include "streams.h"
+#include "semconta.h"
+#include "passotela.h"
 #include <stdlib.h>
 #include <string.h>
 #include <fcntl.h>
@@ -259,6 +261,24 @@ const char *nv_tpk_erro(void) { return erro; }
 __attribute__((visibility("default")))
 void nv_tpk_config(int espera, int zero) { esperaMs = espera; swapZero = zero; }
 
+// Um quadro por atualizacao da tela (passotela.h). So os hosts de GLView (Tizen 8/9) pedem.
+static int passoTela;
+__attribute__((visibility("default")))
+void nv_tpk_passo_tela(void) { passoTela = NV_PASSO_TELA; }
+__attribute__((visibility("default")))
+int nv_tpk_tela_lenta(void) { return passoTela && passotela_lenta(); }
+
+static int quadro(void);
+__attribute__((visibility("default")))
+int nv_tpk_quadro(void) {
+  int r;
+  if (!passoTela) return quadro();
+  passotela_antes();
+  r = quadro();
+  passotela_depois(r == 1);
+  return r;
+}
+
 // Fio do framework, contexto dele corrente (ou nao, se o app ficou com a vez
 // no quadro anterior). Devolve 1 = troque os buffers, 0 = pule este quadro
 // (nao houve desenho novo), -1 = o app acabou, feche.
@@ -268,8 +288,7 @@ void nv_tpk_config(int espera, int zero) { esperaMs = espera; swapZero = zero; }
 // seguraria teclas, relogio e eventos do player. Se o app nao terminou o
 // quadro a tempo, o contexto fica com ele e o quadro seguinte do framework
 // pula ate ele devolver.
-__attribute__((visibility("default")))
-int nv_tpk_quadro(void) {
+static int quadro(void) {
   int r;
   if (contextoFalhou) return -1;
   if (ctx == EGL_NO_CONTEXT) {

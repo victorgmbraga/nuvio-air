@@ -52,6 +52,7 @@ software). NAO exercita o host .NET, o player, nem a janela: mudanca em
   (S90C, QN90D/S90D, CU7700). Nao volte a GLWindow no API11.
 - **Samsung TV Plus tocando por baixo**: 1,5 s apos abrir o host toca
   `res/silencio.mp4` pelo mesmo caminho do filme e solta (`PRIME_AUDIO`).
+  O clipe e de 29,97 qps: a TV acompanha o video, e um de 25 deixa a tela em 50 Hz.
   AudioStreamPolicy NAO resolve (testado, e deixa a TV preta ao sair).
 - **Trailer**: no `.tpk` a Apple toca so variante de VIDEO (sem audio, o master
   travava o muse-server); a tela cheia e o cartao que continua no detalhe
