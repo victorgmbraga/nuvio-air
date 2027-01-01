@@ -14,6 +14,48 @@ export PKG_CONFIG_PATH=$P/lib/pkgconfig PATH=$P/bin:$PATH
 # falha na TV e, sem WebP no SDL_image, toda arte .webp sumia (logs de 28/09).
 cd /w/src/libwebp-1.4.0
 [ -f $P/lib/libwebp.a ] || { ./configure $HOST -q --prefix=$P --enable-static --disable-shared --enable-libwebpdemux --disable-libwebpmux --disable-libwebpdecoder --disable-gl --disable-sdl --disable-png --disable-jpeg --disable-tiff --disable-gif --disable-wic && make -j6 >/dev/null && make install >/dev/null; } || exit 1
+# libjpeg-turbo ESTATICA: a S95D (Tizen 9) tambem nao expoe a libjpeg, e sem ela toda arte
+# JPEG abria pelo stb_image do SDL_image, em tamanho cheio. Compilada a mao porque a imagem
+# nao tem cmake. Versao e ABI do cabecalho em src/vendor/jpeg62. THREAD_LOCAL vazio: a
+# libnuvio.so do 4/5 nao pode ter TLS, e as duas variaveis so guardam "tem NEON".
+J=/w/src/libjpeg-turbo-2.1.5.1
+if [ ! -f $P/lib/libjpeg.a ]; then
+  rm -rf $TMPDIR/jpg; mkdir -p $TMPDIR/jpg && cd $TMPDIR/jpg
+  cat > jconfig.h <<H
+#define JPEG_LIB_VERSION 62
+#define LIBJPEG_TURBO_VERSION 2.1.5.1
+#define LIBJPEG_TURBO_VERSION_NUMBER 2001005
+#define C_ARITH_CODING_SUPPORTED 1
+#define D_ARITH_CODING_SUPPORTED 1
+#define MEM_SRCDST_SUPPORTED 1
+#define BITS_IN_JSAMPLE 8
+H
+  cat > jconfigint.h <<H
+#define BUILD "nuvio"
+#define INLINE inline __attribute__((always_inline))
+#define THREAD_LOCAL
+#define PACKAGE_NAME "libjpeg-turbo"
+#define VERSION "2.1.5.1"
+#define SIZEOF_SIZE_T __SIZEOF_SIZE_T__
+#define HAVE_BUILTIN_CTZL 1
+#define FALLTHROUGH __attribute__((fallthrough));
+H
+  sed 's/@COPYRIGHT_YEAR@/1991-2023/' $J/jversion.h.in > jversion.h
+  L=$(sed -n '/^set(JPEG_SOURCES/,/)/p' $J/CMakeLists.txt | grep -oE 'j[a-z0-9]+\.c')
+  L="$L jaricom.c jcarith.c jdarith.c"
+  if gcc $CFLAGS -dM -E - </dev/null | grep -q __ARM_NEON; then
+    echo '#define WITH_SIMD 1' >> jconfig.h
+    # O gcc 8 da imagem nao tem todos os intrinsics que o modo completo pede: como no
+    # CMake deles, ele fica com o assembly (jsimd_neon.S) mais estes arquivos.
+    grep -v cmakedefine $J/simd/arm/neon-compat.h.in > neon-compat.h
+    for f in jcgray jcphuff jcsample jdmerge jdsample jfdctfst jidctred jquanti; do L="$L simd/arm/$f-neon.c"; done
+    L="$L simd/arm/aarch32/jchuff-neon.c simd/arm/jdcolor-neon.c simd/arm/jfdctint-neon.c simd/arm/aarch32/jsimd_neon.S simd/arm/aarch32/jsimd.c"
+  else
+    L="$L jsimd_none.c"
+  fi
+  for f in $L; do echo $f; done | xargs -P 4 -I{} sh -c 'gcc $CFLAGS -O3 -I. -I'$J' -I'$J'/simd -I'$J'/simd/arm -c '$J'/{} -o $(echo {} | tr / _).o' || exit 1
+  ar rcs $P/lib/libjpeg.a *.o
+fi
 cd /w/src/SDL2_image-2.8.2
 # O carimbo diz que esta copia ja tem WebP; a antiga (sem) e refeita.
 [ -f $P/lib/libSDL2_image.a ] && [ -f $P/lib/.sdlimage-webp ] || { make distclean >/dev/null 2>&1; ./configure $HOST -q --prefix=$P --enable-static --disable-shared --enable-stb-image --disable-jpg-shared --disable-png-shared --enable-webp --disable-webp-shared --disable-avif --disable-jxl --disable-tif --disable-qoi && make -j6 >/dev/null && make install >/dev/null && touch $P/lib/.sdlimage-webp; } || exit 1

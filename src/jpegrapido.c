@@ -294,10 +294,27 @@ static struct {
 } lib;
 static pthread_mutex_t trava = PTHREAD_MUTEX_INITIALIZER;
 
+#ifndef NV_TPK
 static void *sym(const char *n) { return lib.h ? dlsym(lib.h, n) : NULL; }
+#endif
 
 static int abrir(void) {
   pthread_mutex_lock(&trava);
+#ifdef NV_TPK
+  // NO .TPK A BIBLIOTECA VAI DENTRO (tools/tpk/deps.sh). O Tizen nao expoe a dele a apps:
+  // na S95D o dlopen falhava e todo JPEG abria inteiro pelo stb_image (1920x1080: 200 a
+  // 280 ms so para ler).
+  if (!lib.tentado) {
+    lib.tentado = lib.ok = 1;
+    lib.stdError = jpeg_std_error;           lib.create = jpeg_CreateDecompress;
+    lib.stdioSrc = jpeg_stdio_src;           lib.readHeader = jpeg_read_header;
+    lib.start = jpeg_start_decompress;       lib.scanlines = jpeg_read_scanlines;
+    lib.finish = jpeg_finish_decompress;     lib.destroy = jpeg_destroy_decompress;
+    lib.calc = jpeg_calc_output_dimensions;
+    printf("[jpeg] decode escalado: libjpeg-turbo do pacote\n");
+    fflush(stdout);
+  }
+#else
   if (!lib.tentado) {
     static const char *NOMES[] = {
 #ifdef __APPLE__
@@ -327,6 +344,7 @@ static int abrir(void) {
     printf("[jpeg] decode escalado: %s\n", lib.ok ? "libjpeg do sistema aberta" : "sem libjpeg, fica o IMG_Load");
     fflush(stdout);
   }
+#endif
   pthread_mutex_unlock(&trava);
   return lib.ok;
 }

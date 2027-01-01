@@ -13,13 +13,14 @@ ctr_image_exists nuvio-tpk-sdk-x64 ||
   ctr_build --platform linux/amd64 -f tools/tpk/Dockerfile.x64 -t nuvio-tpk-sdk-x64 tools/tpk/
 
 if [ ! -f "$CACHE/prefix/lib/libSDL2.a" ] || [ ! -f "$CACHE/prefix/lib/libSDL2_ttf.a" ] ||
-   [ ! -f "$CACHE/prefix/lib/libwebp.a" ] || [ ! -f "$CACHE/prefix/lib/.sdlimage-webp" ] ||
+   [ ! -f "$CACHE/prefix/lib/libwebp.a" ] || [ ! -f "$CACHE/prefix/lib/libjpeg.a" ] || [ ! -f "$CACHE/prefix/lib/.sdlimage-webp" ] ||
    [ ! -f "$CACHE/prefix/lib/libass.a" ] || [ ! -f "$CACHE/prefix/lib/.ttf-freetype-externo" ]; then
   echo "[deps] x86_64 static dependencies (first build takes a while)"
   mkdir -p "$CACHE/src"
   for u in https://github.com/libsdl-org/SDL/releases/download/release-2.30.9/SDL2-2.30.9.tar.gz \
            https://github.com/libsdl-org/SDL_image/releases/download/release-2.8.2/SDL2_image-2.8.2.tar.gz \
            https://github.com/libsdl-org/SDL_ttf/releases/download/release-2.22.0/SDL2_ttf-2.22.0.tar.gz \
+           https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/2.1.5.1/libjpeg-turbo-2.1.5.1.tar.gz \
            https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.4.0.tar.gz \
            https://download-mirror.savannah.gnu.org/releases/freetype/freetype-2.13.3.tar.xz \
            https://github.com/fribidi/fribidi/releases/download/v1.0.16/fribidi-1.0.16.tar.xz \
@@ -62,7 +63,7 @@ ctr_run --rm --platform linux/amd64 --env-file "$ENVF" \
   for f in $ORDER; do OBJECTS="$OBJECTS $O/${f%.c}.o"; done
   gcc -shared -o build/tpk-x64/libnuvio.so $OBJECTS -Wl,--no-undefined \
     -Wl,-soname,libnuvio.so -Wl,--exclude-libs,ALL \
-    -L/deps/lib -lSDL2_ttf -lSDL2_image -lwebpdemux -lwebp -lsharpyuv -lSDL2 $ASS_LIBS \
+    -L/deps/lib -lSDL2_ttf -lSDL2_image -lwebpdemux -lwebp -lsharpyuv -ljpeg -lSDL2 $ASS_LIBS \
     /usr/lib/x86_64-linux-gnu/libz.a -lGLESv2 -ldl -lpthread -lm -lrt
   file build/tpk-x64/libnuvio.so
   objdump -T build/tpk-x64/libnuvio.so | grep -oE "GLIBC_[0-9.]+" | sort -uV | tail -1

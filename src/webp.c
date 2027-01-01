@@ -578,6 +578,23 @@ static FnCfgInit pCfgInit; static FnDecode pDecode; static FnFreeBuf pFreeBuf;
 static pthread_once_t abrirUmaVez = PTHREAD_ONCE_INIT;
 static int escalaAvisada;
 
+#ifdef NV_TPK
+// NO .TPK, A libwebp DO PACOTE (a mesma que o SDL_image usa), e nao a da TV. A da S95D abre
+// por dlopen mas leva de 700 a 840 ms num fundo de 1280x720 que a do pacote, com NEON, abre
+// em 37 a 46 ms na mesma TV. A causa da lentidao dela nao foi achada. Declaradas aqui porque
+// as structs acima sao as deste arquivo.
+extern int WebPGetInfo(const uint8_t *, size_t, int *, int *);
+extern uint8_t *WebPDecodeRGBA(const uint8_t *, size_t, int *, int *);
+extern void WebPFree(void *);
+extern int WebPInitDecoderConfigInternal(WpConfig *, int);
+extern int WebPDecode(const uint8_t *, size_t, WpConfig *);
+extern void WebPFreeDecBuffer(WpBuffer *);
+static void abrir(void) {
+  pInfo = WebPGetInfo; pRgba = WebPDecodeRGBA; pFree = WebPFree;
+  pCfgInit = WebPInitDecoderConfigInternal; pDecode = WebPDecode; pFreeBuf = WebPFreeDecBuffer;
+  printf("[webp] libwebp do pacote\n"); fflush(stdout);
+}
+#else
 static void abrir(void) {
   static const char *nomes[] = {
 #ifdef NV_ANDROID
@@ -599,6 +616,7 @@ static void abrir(void) {
     pCfgInit = NULL;
   }
 }
+#endif
 
 // Decodifica diretamente para a memoria externa da SDL_Surface (zero-copy),
 // escalando dentro do decoder quando largMax > 0 && w > largMax.
