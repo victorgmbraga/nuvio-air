@@ -18,7 +18,9 @@
 // (resolucao.h) leem o FPS da cena parada para saber se a TV aguenta. Um quadro que
 // esperou vale os quadros que teriam saido no lugar dele, no ritmo medido logo antes de
 // descansar (repouso_vale). E numa TV que nao passa de 45 quadros por segundo nem
-// parada, o app continua em ritmo cheio e as medidas sao as de sempre.
+// parada, o app continua em ritmo cheio e as medidas sao as de sempre. Passou uma vez,
+// vale ate a proxima tecla: com o protetor de tela da TV por cima, a GPU dividida derruba
+// o app para 19 por segundo, e sem isto o minuto do relogio o acordava de vez.
 #ifndef NV_REPOUSO_H
 #define NV_REPOUSO_H
 
@@ -34,11 +36,16 @@ typedef struct {
   double   soma;       // duracao dos quadros iguais em ritmo cheio, ms
   int      n;          // quantos foram
   int      parado;     // 1 = o proximo quadro espera (main.c decide)
+  int      fluido;     // 1 = desde a ultima tecla, a TV ja passou no teste da media
 } Repouso;
 
-// Evento, ou quadro diferente: ritmo cheio, e a contagem recomeca.
+// Quadro diferente: ritmo cheio, e a contagem recomeca.
 static inline void repouso_acorda(Repouso *r, unsigned agora) {
   r->desde = agora; r->soma = 0.0; r->n = 0; r->parado = 0;
+}
+// Evento (tecla, janela): idem, e a TV e medida de novo.
+static inline void repouso_evento(Repouso *r, unsigned agora) {
+  repouso_acorda(r, agora); r->fluido = 0;
 }
 
 // Depois de desenhar. `mudou` = textura ou texto novos neste quadro; `dtms` = a duracao
@@ -53,7 +60,9 @@ static inline int repouso_quadro(Repouso *r, unsigned inicio, unsigned digital, 
     return 0;
   }
   if (dtms >= 0.0) { r->soma += dtms; r->n++; }
-  return inicio - r->desde >= REPOUSO_DEPOIS_MS && r->soma <= r->n * limiteMs;
+  if (inicio - r->desde < REPOUSO_DEPOIS_MS) return 0;
+  if (r->soma <= r->n * limiteMs) r->fluido = 1;
+  return r->fluido;
 }
 
 // Quantos quadros do ritmo cheio cabem num quadro que durou `dtms` por ter esperado.

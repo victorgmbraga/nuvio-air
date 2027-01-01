@@ -21,7 +21,7 @@
 // glDrawArrays do app estao aqui, entao dois quadros com o mesmo numero pintam a mesma
 // tela. O que muda SEM chamada nova avisa por fora: o quadro seguinte de um GIF, na
 // mesma textura, por gfx_vidro_sujar; arte e texto novos, por tex_upl_n e
-// txt_rasterizadas (main.c).
+// txt_rasterizadas (main.c). UMA EXCECAO, de proposito: o passo da luz imersiva (ambAssar).
 static unsigned digital = 2166136261u;
 static void dig(unsigned v) { digital = (digital ^ v) * 16777619u; digital ^= digital >> 15; }
 // ARREDONDA ANTES DE SOMAR. Uma mola que ja chegou ainda troca os ultimos bits do float
@@ -46,7 +46,8 @@ static void dUniform4f(GLint l, GLfloat a, GLfloat b, GLfloat c, GLfloat d) {
 static void dUniform3fv(GLint l, GLsizei n, const GLfloat *v) { dig((unsigned)l); digF(v, 3 * n); glUniform3fv(l, n, v); }
 static void dUniform4fv(GLint l, GLsizei n, const GLfloat *v) { dig((unsigned)l); digF(v, 4 * n); glUniform4fv(l, n, v); }
 static void dUseProgram(GLuint p) { dig(p ^ 0x10000000u); glUseProgram(p); }
-static void dBindTexture(GLenum alvo, GLuint t) { dig(t ^ 0x20000000u); glBindTexture(alvo, t); }
+static GLuint digTextura(GLuint t);   // o rodizio da luz imersiva conta como uma textura so
+static void dBindTexture(GLenum alvo, GLuint t) { dig(digTextura(t) ^ 0x20000000u); glBindTexture(alvo, t); }
 static void dBindFramebuffer(GLenum alvo, GLuint f) { dig(f ^ 0x30000000u); glBindFramebuffer(alvo, f); }
 static void dEnable(GLenum c) { dig(c ^ 0x40000000u); glEnable(c); }
 static void dDisable(GLenum c) { dig(c ^ 0x50000000u); glDisable(c); }
@@ -2259,6 +2260,13 @@ static GLuint ambTex;          // a que se LE neste quadro (ambTexPar[ambLado])
 #define AMB_N 4
 static GLuint ambTexPar[AMB_N], ambFboPar[AMB_N];
 static int ambLado;
+#if NV_REPOUSO
+static GLuint digTextura(GLuint t) {
+  int i;
+  for (i = 1; i < AMB_N; i++) if (t && t == ambTexPar[i]) return ambTexPar[0];
+  return t;
+}
+#endif
 int gfx_n_assados;
 static float ambChave[20];
 static int ambPendente, ambIntacta;
@@ -3315,6 +3323,14 @@ static void ambAssar(void) {
   k[n++] = NV_COR_FUNDO_R; k[n++] = NV_COR_FUNDO_G; k[n++] = NV_COR_FUNDO_B;
   for (i = 0; i < 4; i++) for (j = 0; j < 3; j++) k[n++] = nv_ambiente_viva[i][j];
   if (!memcmp(k, ambChave, sizeof(float) * (size_t)n)) return;
+#if NV_REPOUSO
+  // SO O RELOGIO ANDOU: a luz respira 12 vezes por segundo com a tela parada, e contada
+  // como tela nova ela nunca deixava o app descansar (S95D, tema Imersiva: 0% de repouso
+  // em 4 minutos). Fica fora do numero do quadro. O repouso desenha um quadro a cada
+  // REPOUSO_MS, que e este mesmo passo de 1/12 s: a luz anda igual.
+  unsigned digAntes = digital;
+  int soRelogio = !memcmp(k + 1, ambChave + 1, sizeof(float) * (size_t)(n - 1));
+#endif
   memcpy(ambChave, k, sizeof(float) * (size_t)n);
   // ALTERNA O ALVO: a GPU pode ainda estar lendo o assado do quadro anterior
   // (a arte por cima dele) quando este novo comeca; escrever no MESMO alvo
@@ -3322,6 +3338,9 @@ static void ambAssar(void) {
   ambLado = (ambLado + 1) % AMB_N; ambTex = ambTexPar[ambLado]; ambFbo = ambFboPar[ambLado];
   gfx_n_assados++;
   ambAssarEm(ambFbo, ambPintarLuz, NULL);
+#if NV_REPOUSO
+  if (soRelogio) digital = digAntes;
+#endif
 }
 
 void gfx_ambiente_preparar(void) {

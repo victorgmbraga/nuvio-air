@@ -61,6 +61,19 @@ int main(void) {
   r.parado = 1; repouso_acorda(&r, 6000);
   assert(!r.parado && r.desde == 6000 && !repouso_falta(&r, 6001));
 
+  // COBERTO PELO PROTETOR DE TELA DA TV o app cai para 19 por segundo. Quem ja passou no
+  // teste volta a descansar depois que o minuto do relogio o acorda...
+  r = (Repouso){0}; repouso_quadro(&r, 1000, 7, 0, Q60, REPOUSO_FLUIDO_MS);
+  assert(libera(&r, 1016, Q60, 600) && r.fluido);
+  assert(!repouso_quadro(&r, 60000, 8, 0, -1.0, REPOUSO_FLUIDO_MS) && r.fluido);
+  assert(!repouso_quadro(&r, 60052, 7, 0, 52.0, REPOUSO_FLUIDO_MS));
+  t = libera(&r, 60104, 52.0, 600);
+  assert(t >= 61552 && t < 61660);
+  // ...e a tecla seguinte mede a TV de novo: lenta com a pessoa na frente, nao descansa.
+  r.parado = 1; repouso_evento(&r, 70000);
+  assert(!r.parado && !r.fluido && r.desde == 70000);
+  assert(!libera(&r, 70052, 52.0, 600));
+
   // A espera: so em repouso, conta do comeco do ultimo quadro, e nunca passa de 83 ms.
   r = (Repouso){0}; r.desenhou = 1000;
   assert(repouso_falta(&r, 1010) == 0);
@@ -119,6 +132,8 @@ assert 'if (nvPrimeiroQuadroFeito && !descansou) {' in m
 assert 'if (!descansou) gpun_medir(' in m
 assert 'swapInt.ult = 0.0;' in m
 assert 'descansou ? -1.0 : dtms, repousoLimite) &&' in m
+# A tecla zera tambem a medida da TV; um quadro diferente, so a contagem.
+assert 'if (ultEntrada == frameStarted) repouso_evento(&repouso, frameStarted);' in m
 # Um FPS so, com a espera descontada, para todos os leitores.
 assert m.count('(quadros + repousoVale) * 1000.0') == 1
 assert not re.search(r'[^)]\bquadros \* 1000\.0', m)

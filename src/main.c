@@ -2188,7 +2188,7 @@ int main(int argc, char **argv) {
       swapInt.ult = 0.0;
       if (ultEntrada == frameStarted && dtms > 1000.0 / 60.0) dtms = 1000.0 / 60.0;
     }
-    if (ultEntrada == frameStarted) repouso_acorda(&repouso, frameStarted);
+    if (ultEntrada == frameStarted) repouso_evento(&repouso, frameStarted);
 #endif
     perfTvFrame(agora, dtms);
     // FPS REGRESSION SCENES (fpscena.h), opt-in: a `fps-cena` file in the data
