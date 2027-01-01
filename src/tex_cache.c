@@ -3866,7 +3866,11 @@ int tex_iniciar(int max_itens) {
   pthread_mutex_lock(&vidaMtx);
 #endif
   bytesUsados = 0;
-  memset(itens, 0, sizeof itens);
+  // A tabela (2,7 MB) nasce zerada e tex_encerrar a devolve zerada: limpar de novo
+  // no arranque so fazia o sistema entregar a memoria dos slots que ninguem usou.
+  { static int jaUsada;
+    if (jaUsada) memset(itens, 0, sizeof itens);
+    jaUsada = 1; }
   texHashSujo = 1;
   texIniciado = 1;
   mtx = SDL_CreateMutex(); cond = SDL_CreateCond();

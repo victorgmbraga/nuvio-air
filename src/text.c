@@ -1221,6 +1221,10 @@ static void liberarFamilia(TxtFamilia familia) {
 // Cada família lê só seus três arquivos, e só quando uma linha passa a usar
 // aquela família. As dezenas de TTF_Font por tamanho são abertas sobre os
 // mesmos buffers em memória; a TV não relê cada arquivo para cada estilo.
+//
+// AQUI SO ABRE UM ESTILO POR PESO, o bastante para provar que cada arquivo presta
+// (um arquivo ruim ainda derruba a família inteira). Os outros abrem no primeiro
+// uso, em fonteDe: abrir os 200 no arranque custava ~13 MB e ~16 ms no PC.
 static int carregarFamilia(TxtFamilia familia) {
   if (familia < TXT_FAMILIA_INTER || familia >= TXT_FAMILIA_N) return 0;
   if (familiaCarregada[familia]) return 1;
@@ -1245,11 +1249,14 @@ static int carregarFamilia(TxtFamilia familia) {
       return 0;
     }
   }
+  unsigned pesos = 0;
   for (int i = 0; i < TXT_NFONTES; i++) {
     int peso = ESTILOS[i].peso;
     const unsigned char *buf;
     size_t tam;
     SDL_RWops *rw;
+    if (pesos & (1u << peso)) continue;
+    pesos |= 1u << peso;
     if (peso >= PESO_MONO_R) {
       int m = peso - PESO_MONO_R;
       if (!monoTentada[m]) {

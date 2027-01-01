@@ -991,7 +991,9 @@ void desc_alvos_busca_zerar(void) {
       snprintf(a->addon, sizeof a->addon, "%s", "Nuvio");
       a->nuvio = 1;
     } }
-  memset(resAlvo, 0, sizeof resAlvo);
+  // So os contadores: `itens` e lido sempre com i < n. Limpar a tabela inteira fazia
+  // o sistema entregar 6,5 MB de verdade logo no arranque, sem ninguem ter buscado.
+  for (int k = 0; k < BUSCA_ALVOS; k++) resAlvo[k].n = resAlvo[k].geracao = 0;
   // ESQUECE O TERMO JA PEDIDO. Sem isto, depois que a lista de addons muda (um
   // addon novo, o ciclo de sync) os resultados eram apagados aqui mas
   // desc_buscar(o mesmo texto) voltava cedo por "termo igual" e nao consultava

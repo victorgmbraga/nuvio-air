@@ -26,6 +26,7 @@ typedef struct {
 static Banca bancas[2];
 static Banca *vivo = &bancas[0];
 static Banca *alvo = &bancas[0];   // onde add* escreve (so durante a leitura)
+static int bancasUsadas;           // 1 depois da primeira leitura: ha chave de conta nelas
 #define ordem   (alvo->ord)
 #define nOrdem  (alvo->no)
 #define ocultos (alvo->ocu)
@@ -269,6 +270,7 @@ int catordem_ler(const char *resposta) {
   // continua intacto e nada precisa ser desfeito.
   nAlem = 0;
   alvo = (vivo == &bancas[0]) ? &bancas[1] : &bancas[0];
+  bancasUsadas = 1;
   nOrdem = nOcultos = 0;
 
   if (!lerItens(blob, fim)) {
@@ -381,6 +383,9 @@ void catordem_esquecer(void) {
   revisao++;
   temOrdem = 0;
   temNLanc = valNLanc = temSublinhado = valSublinhado = 0;
-  memset(bancas, 0, sizeof bancas);   // zera as duas: n=0 e sem chave de quem saiu
+  // zera as duas: n=0 e sem chave de quem saiu. Nunca lidas, ja nascem zeradas, e
+  // escrever zero por cima so ocuparia 2,3 MB.
+  if (bancasUsadas) memset(bancas, 0, sizeof bancas);
+  bancasUsadas = 0;
   pthread_mutex_unlock(&trava);
 }
