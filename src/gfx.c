@@ -15,6 +15,65 @@
 #include "semconta.h"
 #include "esmaecer.h"
 
+#if NV_REPOUSO
+// A IMPRESSAO DIGITAL DO QUADRO (repouso.h): programa, uniforms, texturas, tesoura,
+// mistura e cor de limpar que este arquivo manda a GPU entram num numero so. Os unicos
+// glDrawArrays do app estao aqui, entao dois quadros com o mesmo numero pintam a mesma
+// tela. O que muda SEM chamada nova avisa por fora: o quadro seguinte de um GIF, na
+// mesma textura, por gfx_vidro_sujar; arte e texto novos, por tex_upl_n e
+// txt_rasterizadas (main.c).
+static unsigned digital = 2166136261u;
+static void dig(unsigned v) { digital = (digital ^ v) * 16777619u; digital ^= digital >> 15; }
+// ARREDONDA ANTES DE SOMAR. Uma mola que ja chegou ainda troca os ultimos bits do float
+// quando o dt muda, e o proprio repouso muda o dt: sem isto ele acordava sozinho a cada
+// quadro. Passo de 1/8192 do valor (0,1 px no fim da tela); menos de 1/1024 e zero.
+static void digF(const GLfloat *v, int n) {
+  unsigned u;
+  for (; n > 0; n--, v++) {
+    memcpy(&u, v, sizeof u);
+    dig((u & 0x7fffffffu) < 0x3a800000u ? 0u : (u + 0x200u) & ~0x3ffu);
+  }
+}
+unsigned gfx_digital_colher(void) { unsigned d = digital; digital = 2166136261u; return d; }
+static void dUniform1i(GLint l, GLint a) { dig((unsigned)l); dig((unsigned)a); glUniform1i(l, a); }
+static void dUniform1f(GLint l, GLfloat a) { dig((unsigned)l); digF(&a, 1); glUniform1f(l, a); }
+static void dUniform2f(GLint l, GLfloat a, GLfloat b) {
+  GLfloat v[2] = { a, b }; dig((unsigned)l); digF(v, 2); glUniform2f(l, a, b); }
+static void dUniform3f(GLint l, GLfloat a, GLfloat b, GLfloat c) {
+  GLfloat v[3] = { a, b, c }; dig((unsigned)l); digF(v, 3); glUniform3f(l, a, b, c); }
+static void dUniform4f(GLint l, GLfloat a, GLfloat b, GLfloat c, GLfloat d) {
+  GLfloat v[4] = { a, b, c, d }; dig((unsigned)l); digF(v, 4); glUniform4f(l, a, b, c, d); }
+static void dUniform3fv(GLint l, GLsizei n, const GLfloat *v) { dig((unsigned)l); digF(v, 3 * n); glUniform3fv(l, n, v); }
+static void dUniform4fv(GLint l, GLsizei n, const GLfloat *v) { dig((unsigned)l); digF(v, 4 * n); glUniform4fv(l, n, v); }
+static void dUseProgram(GLuint p) { dig(p ^ 0x10000000u); glUseProgram(p); }
+static void dBindTexture(GLenum alvo, GLuint t) { dig(t ^ 0x20000000u); glBindTexture(alvo, t); }
+static void dBindFramebuffer(GLenum alvo, GLuint f) { dig(f ^ 0x30000000u); glBindFramebuffer(alvo, f); }
+static void dEnable(GLenum c) { dig(c ^ 0x40000000u); glEnable(c); }
+static void dDisable(GLenum c) { dig(c ^ 0x50000000u); glDisable(c); }
+static void dScissor(GLint x, GLint y, GLsizei w, GLsizei h) {
+  dig((unsigned)x); dig((unsigned)y); dig((unsigned)w); dig((unsigned)h); glScissor(x, y, w, h); }
+static void dClearColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a) {
+  GLfloat v[4] = { r, g, b, a }; digF(v, 4); glClearColor(r, g, b, a); }
+static void dClear(GLbitfield m) { dig(m ^ 0x60000000u); glClear(m); }
+static void dDrawArrays(GLenum modo, GLint ini, GLsizei n) { dig(0x70000000u); glDrawArrays(modo, ini, n); }
+#define glUniform1i       dUniform1i
+#define glUniform1f       dUniform1f
+#define glUniform2f       dUniform2f
+#define glUniform3f       dUniform3f
+#define glUniform4f       dUniform4f
+#define glUniform3fv      dUniform3fv
+#define glUniform4fv      dUniform4fv
+#define glUseProgram      dUseProgram
+#define glBindTexture     dBindTexture
+#define glBindFramebuffer dBindFramebuffer
+#define glEnable          dEnable
+#define glDisable         dDisable
+#define glScissor         dScissor
+#define glClearColor      dClearColor
+#define glClear           dClear
+#define glDrawArrays      dDrawArrays
+#endif
+
 // A MISTURA, com o estado lembrado. gfx_rect desliga a mistura num desenho
 // opaco e a devolve ao que estava — nao a "ligada" — porque quem gera o
 // desfoque e a luz assada ja a desligou em volta de varios desenhos.
@@ -2358,7 +2417,12 @@ static int vidroDentro(GfxRect r) {
 }
 // Conteudo que muda sem passar pelo hash (textura reenviada no lugar, nome
 // de textura reaproveitado): nenhum vidro reaproveita a captura antiga.
-void gfx_vidro_sujar(void) { memset(vidroSlotValido, 0, sizeof vidroSlotValido); fundoValido = 0; }
+void gfx_vidro_sujar(void) {
+  memset(vidroSlotValido, 0, sizeof vidroSlotValido); fundoValido = 0;
+#if NV_REPOUSO
+  { static unsigned vezes; dig(++vezes); }   // o numero do quadro tambem nao ve: ver `digital`
+#endif
+}
 static void vidroEsquecerFonte(GLuint tex) {
   unsigned word = (tex / 32) % VID_DEP_WORDS, bit = 1u << (tex % 32);
   if (fundoDep[word] & bit) fundoValido = 0;

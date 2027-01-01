@@ -518,6 +518,9 @@ int  gfx_iniciar(void);
 // Devolve 0 quando nao falta nenhum.
 int  gfx_aquecer_shaders(void);
 int  gfx_shaders_falhos(void);   // quantos o driver recusou
+// So com NV_REPOUSO (repouso.h): o resumo de tudo o que foi desenhado desde a ultima
+// chamada. Igual ao do quadro anterior = a mesma tela.
+unsigned gfx_digital_colher(void);
 void gfx_tex_aquecer(GLuint tex); // amostra offscreen antes de publicar arte nova
 void gfx_encerrar(void);
 

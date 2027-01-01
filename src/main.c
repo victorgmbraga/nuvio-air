@@ -3,6 +3,8 @@
 #include "arranque.h"
 #include "swapint.h"
 #include "quadroc.h"
+#include "semconta.h"   // NV_REPOUSO
+#include "repouso.h"
 #include "streams.h"
 #ifdef NV_DTS_DEBUG
 #include "dts/dts_engine.h"
@@ -444,6 +446,19 @@ static SDL_Keycode soltarTecla = 0;
 // registros), e a triagem passava a procurar jank que nunca existiu.
 // Quem suspende/volta marca aqui; o laco zera o relogio uma vez (quadroc.h).
 static QuadroRelogio quadroRel = { 0, 0, 0, 0.0 };
+
+#if NV_REPOUSO
+// O que pede o ritmo cheio sem aparecer no numero do quadro (repouso.h): video, carga da
+// home, arte a caminho, teclado do sistema e os medidores de desempenho.
+static int podeDescansar(void) {
+  int pend = 0;
+  if (abertura_ativa() || player_aberto() || player_mini_ativo() || video_ativo() ||
+      trailer_aberto() || texto_sistema_aberto() || fpscena_ativo() || perftv_enabled ||
+      desc_montando()) return 0;
+  tex_estatisticas(NULL, &pend, NULL, NULL, NULL);
+  return !pend;
+}
+#endif
 
 // BUTTONUP adiado de um "clicar:x,y:hold".
 static Uint32 soltarMouseEm = 0;
@@ -1872,6 +1887,15 @@ int main(int argc, char **argv) {
   // Shaders que faltam: um por vez, e o seguinte so depois de passar 4x o tempo que este
   // levou, para nunca virar uma fila de trancos (gfx_aquecer_shaders).
   int shadersProntos = 0; Uint32 proxShader = 0;
+  int telaParada = 1;      // o ultimo quadro saiu igual ao anterior (so NV_REPOUSO sabe)
+  // REPOUSO (repouso.h): tempo da janela de 3 s passado em espera, e os quadros que ela
+  // deixou de desenhar. Zero nas builds sem NV_REPOUSO.
+  double repousoMs = 0, repousoVale = 0;
+#if NV_REPOUSO
+  Repouso repouso = {0};
+  // NUVIO_REPOUSO=1: descansa em qualquer ritmo, para testar no PC com GL por software.
+  double repousoLimite = getenv("NUVIO_REPOUSO") ? 1e9 : REPOUSO_FLUIDO_MS;
+#endif
 
   // TELEMETRIA POR FASE. O quadro pior custava 22ms num alvo de 20ms e nao
   // havia como saber ONDE. Os relogios sao de CPU (SDL_GetPerformanceCounter)
@@ -1917,6 +1941,14 @@ int main(int argc, char **argv) {
 #endif
          ) {
     SDL_Event e;
+    int descansou = 0;
+#if NV_REPOUSO
+    for (unsigned falta; (falta = repouso_falta(&repouso, SDL_GetTicks())) > 0; descansou = 1) {
+      SDL_PumpEvents();
+      if (SDL_HasEvents(SDL_FIRSTEVENT, SDL_LASTEVENT)) break;
+      SDL_Delay(falta < REPOUSO_PASSO_MS ? falta : REPOUSO_PASSO_MS);
+    }
+#endif
     Uint32 frameStarted = SDL_GetTicks();
     Uint64 tEv = NV_T0();
     // VIRADA DE QUADRO DO CATALOGO, antes de qualquer tela tocar em cat_item():
@@ -2148,6 +2180,16 @@ int main(int argc, char **argv) {
     Uint64 cQuadro = SDL_GetPerformanceCounter();
     double dtms = quadroc_quadro(&quadroRel, cQuadro, perFreq, agora);
     if (dtms < 0.0) dtms = 0.0;
+#if NV_REPOUSO
+    // A espera nao e lentidao: fora de `pior`, dos trancos, do [swap] e da escada. E se
+    // foi um evento que acordou, o que ele animar comeca do comeco, sem a espera no dt.
+    if (descansou) {
+      repousoMs += dtms; repousoVale += repouso_vale(&repouso, dtms) - 1.0;
+      swapInt.ult = 0.0;
+      if (ultEntrada == frameStarted && dtms > 1000.0 / 60.0) dtms = 1000.0 / 60.0;
+    }
+    if (ultEntrada == frameStarted) repouso_acorda(&repouso, frameStarted);
+#endif
     perfTvFrame(agora, dtms);
     // FPS REGRESSION SCENES (fpscena.h), opt-in: a `fps-cena` file in the data
     // dir runs the scripted scenes once the home has settled and logs
@@ -2194,7 +2236,7 @@ int main(int argc, char **argv) {
     float dt = (float)(dtAnim / 1000.0);
     // Ignore startup only, not the first 21 frames of every sample: at 5 fps
     // a three-second window has only 15 frames and otherwise reports 0 ms.
-    if (nvPrimeiroQuadroFeito) {
+    if (nvPrimeiroQuadroFeito && !descansou) {
       if (dtms > pior) { pior = dtms; piorTxtMs = txtMsQuadro; piorTxtN = txtNQuadro;
                          pEv=fEv; pBomb=fBomb; pUpd=fUpd; pDes=fDes; pSwap=fSwap; pAux=fAux; pClr=fClr; pPrep=fPrep; pGlClr=fGlClr;
                          pUplN=fUplN; pUplB=fUplB;
@@ -2243,7 +2285,7 @@ int main(int argc, char **argv) {
       int elegivel = cheia && (Sint32)(agora - gpuTransienteAte) >= 0;
       if (!quadros) { gpuRelatoCena = cena; gpuRelatoCheia = elegivel; }
       else if (cena != gpuRelatoCena || !elegivel) gpuRelatoMisto = 1;
-      gpun_medir(dtms, fClr + fSwap, fEv + fBomb + fUpd + fDes + fAux, cena, elegivel); }
+      if (!descansou) gpun_medir(dtms, fClr + fSwap, fEv + fBomb + fUpd + fDes + fAux, cena, elegivel); }
 #endif
     // zera os contadores do quadro que comeca agora; o que foi medido acima
     // pertence ao quadro anterior, que e o que acabou de custar dtms
@@ -2383,10 +2425,10 @@ int main(int argc, char **argv) {
     t0 = NV_T0();
     videoSeSolicitado();
     capturaSeSolicitado();
-    // Com a marca da abertura parada ou, depois dela, a pessoa parada: um quadro mais
-    // longo nao aparece. Conta como `aux`, que a escada de efeitos ja desconta.
+    // Com a marca da abertura parada ou, depois dela, a pessoa e a tela paradas: um quadro
+    // mais longo nao aparece. Conta como `aux`, que a escada de efeitos ja desconta.
     if (!shadersProntos && nvPrimeiroQuadroFeito && (Sint32)(agora - proxShader) >= 0 &&
-        (abertura_ativa() ? abertura_parada() : agora - ultEntrada >= 400u) &&
+        (abertura_ativa() ? abertura_parada() : telaParada && agora - ultEntrada >= 400u) &&
         !player_aberto() && !trailer_aberto()) {
       Uint64 s0 = NV_T0();
       shadersProntos = !gfx_aquecer_shaders();
@@ -2411,6 +2453,13 @@ int main(int argc, char **argv) {
     (void)frameStarted;
 #endif
     swapint_marca(&swapInt, (double)SDL_GetPerformanceCounter() * 1000.0 / perFreq);
+#if NV_REPOUSO
+    repouso.parado = repouso_quadro(&repouso, frameStarted, gfx_digital_colher(),
+                                    tex_upl_n > 0 || txt_rasterizadas > 0,
+                                    descansou ? -1.0 : dtms, repousoLimite) &&
+                     shadersProntos && !rastroQuadros && podeDescansar();
+    telaParada = repouso.n > 0;
+#endif
 #ifdef NV_ANDROID
     android_quadro();   // todo quadro apresentado, de qualquer tela (vigia #266)
 #endif
@@ -2459,6 +2508,9 @@ int main(int argc, char **argv) {
     quadros++;
 
     if (agora - ultRelato >= 3000) {
+      // Em repouso, os quadros que a espera deixou de desenhar contam (repouso.h): e o FPS
+      // que a tela teria, o que todos os leitores daqui para baixo querem saber.
+      double fpsJanela = (quadros + repousoVale) * 1000.0 / (double)(agora - ultRelato);
       int itens, pend, quentes; long bytes, bytesQ;
       char memoria[96];
       memlog_amostra(memoria, sizeof memoria);
@@ -2498,7 +2550,7 @@ int main(int argc, char **argv) {
              " | despejos=%d | cache-arte=%ld/%ldB hit=%ld miss=%ld grav=%ld err=%ld essenciais=%ld/%ld"
              " | fs-backend=%s idbfs=%s sync=%s ok=%d err=%d pend=%d custo=%d/%.1fms recovery=%d"
              " | cache-disco=%.1fMB | rss=%.0fMB%s%s\n",
-             quadros * 1000.0 / (double)(agora - ultRelato), pior, janks,
+             fpsJanela, pior, janks,
              piorTxtMs, piorTxtN, itens, bytes / 1048576.0,
              quentes, bytesQ / 1048576.0, pend, tex_despejos, tex_despejos_quentes,
              tex_disco_direto, tex_negativas_poupadas(),
@@ -2519,8 +2571,10 @@ int main(int argc, char **argv) {
              rssMB(),
              memoria,
              dados_persistente() ? "" : "  <<< SEM PERSISTENCIA");
+      if (repousoMs > 0) printf("[repouso] %.0f%% da janela, %d quadros desenhados\n",
+                                repousoMs * 100.0 / (double)(agora - ultRelato), quadros);
       // O medidor de desempenho na tela (desempenho.h) le os mesmos numeros.
-      desempenho_amostra((float)(quadros * 1000.0 / (double)(agora - ultRelato)), (float)pior, janks,
+      desempenho_amostra((float)fpsJanela, (float)pior, janks,
                          quentes, (float)(bytesQ / 1048576.0), pend, tex_despejos, tex_despejos_quentes,
                          (float)rssMB());
       avisos_sinal(NULL, (float)rssMB());   // batida: no maximo 1 a cada 60 s
@@ -2593,16 +2647,15 @@ int main(int argc, char **argv) {
               dados_gravar(RES_ARQ_AUTO, "1080 " NV_VERSAO "\n");
             }
           } else if (!gpun_alvo_1080_ativo() && ra.estado != RES_AUTO_1080) {
-            double fpsJan = quadros * 1000.0 / (double)(agora - ultRelato);
             int valida = SDL_GetTicks() > 8000u && !abertura_ativa() &&
                          !player_aberto() && !player_mini_ativo();
             double p90 = gN > 0 ? gP90 : 0.0;
-            int r = res_auto_amostra(&ra, fpsJan, p90, valida);
+            int r = res_auto_amostra(&ra, fpsJanela, p90, valida);
             if (r == RES_AUTO_APROVOU) {
-              printf("[4k] automatico: 4K (gpu p90=%.1f ms) fps=%.1f\n", ra.pior, fpsJan);
+              printf("[4k] automatico: 4K (gpu p90=%.1f ms) fps=%.1f\n", ra.pior, fpsJanela);
               dados_gravar(RES_ARQ_AUTO, "4k " NV_VERSAO "\n");
             } else if (r == RES_AUTO_REBAIXOU) {
-              printf("[4k] automatico: 1080p (gpu p90=%.1f ms) fps=%.1f\n", p90, fpsJan);
+              printf("[4k] automatico: 1080p (gpu p90=%.1f ms) fps=%.1f\n", p90, fpsJanela);
               gpun_alvo_1080();
               dados_gravar(RES_ARQ_AUTO, "1080 " NV_VERSAO "\n");
               if (autoEst == RES_AUTO_4K)
@@ -2615,12 +2668,11 @@ int main(int argc, char **argv) {
         // Only the interface counts: no player, no opening, 10 s of warm-up.
         if (pediu4k && janelaTv && dw > (int)NV_TELA_W && !gpun_alvo_1080_ativo()) {
           static ResVigia vigia4k;
-          double fpsJan = quadros * 1000.0 / (double)(agora - ultRelato);
           int valida = SDL_GetTicks() > 10000u && !abertura_ativa() &&
                        !player_aberto() && !player_mini_ativo();
-          if (res_vigia_amostra(&vigia4k, fpsJan, gN > 0 ? gMed : 0.0, valida)) {
+          if (res_vigia_amostra(&vigia4k, fpsJanela, gN > 0 ? gMed : 0.0, valida)) {
             printf("[4k] recuo: gpu=%.1fms fps=%.1f em %d relatorios seguidos -> 1080p nesta "
-                   "sessao e nas proximas\n", gN > 0 ? gMed : 0.0, fpsJan, RES_4K_SEGUIDAS);
+                   "sessao e nas proximas\n", gN > 0 ? gMed : 0.0, fpsJanela, RES_4K_SEGUIDAS);
             gpun_alvo_1080();
             dados_gravar(RES_ARQ_RECUO, "1\n");
             ilha_avisar("res-4k-recuo", ILHA_INFO, NULL,
@@ -2690,16 +2742,15 @@ int main(int argc, char **argv) {
         // na 1.5.4 e 41 na 1.6.0 com a mesma configuracao, e o log nao dizia
         // que desenho pesava.
         static Uint32 ultModos;
-        double fpsAgora = quadros * 1000.0 / (double)(agora - ultRelato);
 #if defined(NV_TPK) || defined(NV_ANDROID) || defined(NV_WEBOS)
-        gpun_relatar(fpsAgora, pior, gpuRelatoPeriodo,
+        gpun_relatar(fpsJanela, pior, gpuRelatoPeriodo,
                      gpuRelatoMisto ? 0 : gpuRelatoCena, gpuRelatoCheia);
         gpuRelatoMisto = 0;
 #endif
         // 45 e nao 50: TV Samsung roda a 50 Hz e o .tpk marca 49,9 fps em
         // repouso; com 50 a linha saia para 12 de 12 pessoas na 1.6.1 e
         // afogava os casos lentos de verdade.
-        int lenta = fpsAgora < 45.0 && quentes >= 10 && (Uint32)(agora - ultModos) >= 30000u;
+        int lenta = fpsJanela < 45.0 && quentes >= 10 && (Uint32)(agora - ultModos) >= 30000u;
         // UMA LINHA POR SESSAO (e outra se a pessoa mudar algo): sem ela o vidro
         // so aparece nas sessoes lentas, e nao ha como saber quantas sessoes com
         // vidro ligado andam bem. Com ela a proporcao tem denominador.
@@ -2711,7 +2762,7 @@ int main(int argc, char **argv) {
           } }
         if (lenta) { ultModos = agora;
           printf("[gpu-modos] lento: fps=%.1f layout=%d cor-viva=%d vidro=%d tela=%s\n",
-                 fpsAgora, ajustes_home_layout(), ajustes_cor_viva(), ajustes_vidro(),
+                 fpsJanela, ajustes_home_layout(), ajustes_cor_viva(), ajustes_vidro(),
                  app_tela_nome()); }
         if (fo || lenta || forcaFill || getenv("NUVIO_FILL_MODOS")) {
           int k; printf("[gpu-modos] fill: forca=%.2f |", nv_ambiente_forca);
@@ -2742,7 +2793,7 @@ int main(int argc, char **argv) {
                   " | des: gfx=%.1f/%d(p%d,b%d) tex=%.2f/%d out=%.1f/%d fill=%.2fx(cheias=%d)"
                   " | despejos=%d\n",
                   dw, dh,
-                  quadros * 1000.0 / (double)(agora - ultRelato), pior, janks,
+                  fpsJanela, pior, janks,
                   piorTxtMs, piorTxtN, itens, bytes / 1048576.0,
                   pEv, pBomb, pUpd, pClr, pDes, pAux, pSwap,
                   pGfxMs, pNRect, pNProg, pNBind, pTexMs, pNBusca, pOutMs, pNOut, pFill, pNCheio,
@@ -2750,6 +2801,7 @@ int main(int argc, char **argv) {
           fclose(fp);
         } }
       quadros = 0; ultRelato = agora; pior = 0; janks = 0; piorTxtMs = 0; piorTxtN = 0;
+      repousoMs = repousoVale = 0;
       txt_despejos = 0;
       tex_despejos = 0; tex_despejos_quentes = 0;
       dados_desc_zerar();

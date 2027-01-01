@@ -62,6 +62,11 @@
 // partir daqui" da pagina do titulo, que abria a mesma tela. app.c recusa a troca para ela.
 #define NV_SEM_EXPLORAR NV_LOCAL
 
+// REPOUSO: com a tela parada, o app desenha um quadro a cada 83 ms em vez de 60 por
+// segundo (repouso.h). So aqui porque so a S95D vai usar e provar isto; nas outras
+// builds o laco de desenho e o de sempre.
+#define NV_REPOUSO      NV_LOCAL
+
 // Textos novos, de telas que so esta build tem. As frases que falavam da conta sao
 // trocadas em i18n() (semconta_textos.h).
 #define NV_LOCAL_TXT_NOVO   "Cole o link do manifest.json do addon. Com \"Digitar pelo celular\" dá para colar vários de uma vez, separados por espaço."
