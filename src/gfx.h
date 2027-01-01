@@ -513,6 +513,11 @@ float gfx_escala_txt_entrar(void);
 float gfx_escala_tela_txt(void);
 float gfx_poster_k(void);
 int  gfx_iniciar(void);
+// Os shaders nascem no primeiro uso. Com o primeiro quadro ja na tela, cada chamada
+// monta mais um dos que faltam, para a primeira visita a uma tela nao pagar por ele.
+// Devolve 0 quando nao falta nenhum.
+int  gfx_aquecer_shaders(void);
+int  gfx_shaders_falhos(void);   // quantos o driver recusou
 void gfx_tex_aquecer(GLuint tex); // amostra offscreen antes de publicar arte nova
 void gfx_encerrar(void);
 

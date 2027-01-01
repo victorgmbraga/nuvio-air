@@ -109,6 +109,7 @@ void abertura_tecla(void) {
 }
 
 int abertura_ativa(void) { return estado < 3; }
+int abertura_parada(void) { return estado < 2; }
 
 static void acabar(void) {
   estado = 3;

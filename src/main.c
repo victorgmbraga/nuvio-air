@@ -1868,6 +1868,10 @@ int main(int argc, char **argv) {
   int playerUiPrevious = 0;
   int janelaOculta = 0;
   SwapInt swapInt = {0};   // intervalo real entre swaps (swapint.h)
+  Uint32 ultEntrada = 0;   // ultimo evento, de qualquer tipo
+  // Shaders que faltam: um por vez, e o seguinte so depois de passar 4x o tempo que este
+  // levou, para nunca virar uma fila de trancos (gfx_aquecer_shaders).
+  int shadersProntos = 0; Uint32 proxShader = 0;
 
   // TELEMETRIA POR FASE. O quadro pior custava 22ms num alvo de 20ms e nao
   // havia como saber ONDE. Os relogios sao de CPU (SDL_GetPerformanceCounter)
@@ -1935,6 +1939,7 @@ int main(int argc, char **argv) {
     // Enquanto o detalhe existe ele fica com o teclado inteiro: a home
     // continua desenhada por baixo, mas nao deve reagir ao D-pad.
     while (SDL_PollEvent(&e)) {
+      ultEntrada = frameStarted;
 #if defined(NV_ANDROID) && defined(NV_TOUCH_UI)
       if (android_toque_cancelado(&e)) {
         ponteiro_cancelar_toque();
@@ -2378,6 +2383,15 @@ int main(int argc, char **argv) {
     t0 = NV_T0();
     videoSeSolicitado();
     capturaSeSolicitado();
+    // Com a marca da abertura parada ou, depois dela, a pessoa parada: um quadro mais
+    // longo nao aparece. Conta como `aux`, que a escada de efeitos ja desconta.
+    if (!shadersProntos && nvPrimeiroQuadroFeito && (Sint32)(agora - proxShader) >= 0 &&
+        (abertura_ativa() ? abertura_parada() : agora - ultEntrada >= 400u) &&
+        !player_aberto() && !trailer_aberto()) {
+      Uint64 s0 = NV_T0();
+      shadersProntos = !gfx_aquecer_shaders();
+      proxShader = agora + (Uint32)(NV_DT(s0) * 4.0);
+    }
     fAux = NV_DT(t0);
     gputempo_quadro_fim();
     t0 = NV_T0();

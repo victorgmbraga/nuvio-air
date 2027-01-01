@@ -33,6 +33,7 @@ int main(void) {
   glViewport(0, 0, 1920, 1080);
   gfx_tamanho_alvo(1920, 1080);
   assert(gfx_iniciar());
+  while (gfx_aquecer_shaders()) {}   // every program links on first use; only the glass may be left
   int antes = programas();   // the glass program is not among them: linked by the first glass draw
   for (int pass = 0; pass < 3; pass++) {   // pass 0: frame 1, flat; 1: links the glass; 2: reuses it
     if (pass) for (int f = 0; f < 3; f++) gfx_novo_quadro();

@@ -1821,10 +1821,9 @@ static GLuint compila(GLenum tipo, const char *src) {
   return s;
 }
 
-// Monta o programa de um modo. Quase todos nascem em gfx_iniciar; o vidro
-// (o fragment shader mais pesado) so no primeiro desenho dele, porque numa
-// Mali-G52 sem cache o link de todos juntos segurava a tela preta por 12 s e
-// quem desligou o vidro (o padrao) nunca o desenha.
+// Monta o programa de um modo, no primeiro uso (ver progDe). Numa Mali-G52 sem
+// cache o link de todos juntos segurava a tela preta por 12 s. O vidro (o fragment
+// shader mais pesado) nem adiantado e: quem o desligou (o padrao) nunca o desenha.
 static GLuint vsProg;
 static int progMontarComVs(int m, GLuint vs, int proprioVs, const char *extraDef) {
   char fonte[12000];   // cabeca + sdf/cover + corpo; o maior (camadas) passa de 6000
@@ -1913,7 +1912,7 @@ static int progMontarComVs(int m, GLuint vs, int proprioVs, const char *extraDef
   if (progs[m].vid[VID_RUIDO] >= 0) glUniform1i(progs[m].vid[VID_RUIDO], 3);
   return 1;
 }
-static int progMontar(int m) {
+static int progMontar1(int m) {
   if (m == GFX_VIDRO && gfxMaxVertTexUnits > 0) {
     GLuint vsVid = compila(GL_VERTEX_SHADER, VS_VIDRO);
     GLint ok = 0;
@@ -1925,6 +1924,66 @@ static int progMontar(int m) {
   return progMontarComVs(m, vsProg, 0, NULL);
 }
 
+// PROGRAMAS NO PRIMEIRO USO. gfx_iniciar montava 49 programas antes do primeiro
+// quadro, e a home usa 9: num driver sem cache de shaders isso segurava um terco do
+// tempo ate a primeira imagem (medido no PC: 554 -> 390 ms; com cache, 121 -> 91).
+// Agora so o GFX_CARD nasce la. Os outros nascem no primeiro desenho (progDe) ou, um
+// por vez e com a tela ja no ar, em gfx_aquecer_shaders, para a navegacao nao pagar a
+// montagem. Quem consulta um uniform de `progs` ANTES de desenhar passa por progDe:
+// um programa ainda nao montado tem zero em tudo, e zero parece um uniform valido.
+static unsigned char progFalhou[GFX_NMODOS];
+static struct { int n; double soma, pior; } progTempo[2];   // 0 = no desenho, 1 = adiantado
+static int progAdiantando;
+static int progMontar(int m) {
+  Uint64 t0 = SDL_GetPerformanceCounter();
+  int ok = progMontar1(m), i = progAdiantando;
+  double ms = (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / (double)SDL_GetPerformanceFrequency();
+  progTempo[i].n++; progTempo[i].soma += ms;
+  if (ms > progTempo[i].pior) progTempo[i].pior = ms;
+  return ok;
+}
+static Programa *progDe(int m) {
+  if (!progs[m].prog && !progFalhou[m] && vsProg) {
+    if (!progMontar(m)) progFalhou[m] = 1;
+    // Um erro de GL da montagem fica aqui: gfx_tex_aquecer monta no meio de um envio, e
+    // tex_cache (envioFalhou) o leria como envio perdido e jogaria a arte fora.
+    while (glGetError() != GL_NO_ERROR) { }
+    progAtual = -1;   // a montagem deixou outro programa em uso
+  }
+  return &progs[m];
+}
+int gfx_aquecer_shaders(void) {
+  // Primeiro o que a home ainda vai pedir e o que a pagina do titulo pede ao abrir
+  // (medido); depois o de outros layouts; o resto, na ordem do enum.
+  static const unsigned char ANTES[] = {
+    GFX_MARCA, GFX_HERO_CHEIO_CAM, GFX_DETALHE, GFX_VEU_CSS, GFX_LUZ, GFX_PLAY,
+    GFX_VEU_CARD, GFX_AVATAR, GFX_HERO, GFX_HERO_CAM, GFX_ARTE, GFX_BRILHO_TOPO,
+  };
+  int i, m;
+  if (!vsProg) return 0;   // antes de gfx_iniciar
+  for (i = 0; i < (int)sizeof ANTES + GFX_NMODOS; i++) {
+    m = i < (int)sizeof ANTES ? ANTES[i] : i - (int)sizeof ANTES;
+    if (m == GFX_VIDRO || m >= GFX_COPIA_EASU || progs[m].prog || progFalhou[m]) continue;
+    progAdiantando = 1;
+    progDe(m);
+    progAdiantando = 0;
+    return 1;
+  }
+  if (progTempo[0].n + progTempo[1].n) {
+    printf("[shaders] prontos: %d no primeiro uso (%.0f ms, pior %.1f) e %d adiantados (%.0f ms, pior %.1f)\n",
+           progTempo[0].n, progTempo[0].soma, progTempo[0].pior,
+           progTempo[1].n, progTempo[1].soma, progTempo[1].pior);
+    fflush(stdout);
+    memset(progTempo, 0, sizeof progTempo);
+  }
+  return 0;
+}
+int gfx_shaders_falhos(void) {
+  int m, n = 0;
+  for (m = 0; m < GFX_NMODOS; m++) n += progFalhou[m];
+  return n;
+}
+
 int gfx_iniciar(void) {
   gfxCtxGen++;
   gfxMaxVertTexUnits = 0;
@@ -1933,11 +1992,12 @@ int gfx_iniciar(void) {
   // Capturas (tests/*_shot): NUVIO_TAMANHO_UI=1.2 liga o "Tamanho da
   // interface" sem passar por Ajustes. No app quem define e ajustes.c.
   { const char *t = getenv("NUVIO_TAMANHO_UI"); if (t && *t) { gfx_escala_ui_definir((float)atof(t)); escUiFixa = 1; } }
-  for (int m = 0; m < GFX_NMODOS; m++) {
-    if (m == GFX_VIDRO || m >= GFX_COPIA_EASU) continue;   // sob demanda   // sob demanda: progMontar em gfx_rect
-    if (m == GFX_VIDRO || m >= GFX_COPIA_EASU) continue;   // sob demanda: progMontar em gfx_rect
-    if (!progMontar(m)) return 0;
-  }
+  // Contexto novo: os nomes de programa do anterior nao valem mais. Um so aqui,
+  // para recusar na hora uma GPU que nao monta nada; os outros, ver progDe.
+  memset(progs, 0, sizeof progs);
+  memset(progFalhou, 0, sizeof progFalhou);
+  memset(progTempo, 0, sizeof progTempo);
+  if (!progMontar(GFX_CARD)) return 0;
   glUseProgram(progs[GFX_CARD].prog);
   progAtual = GFX_CARD;
 
@@ -2111,7 +2171,8 @@ int gfx_arte_veu(GfxRect r, GLuint tex, float base, float aEsq, float aDir, floa
   if (!tex || !gfx_arte_opaca_atual || gfx_opacidade_grupo < 0.999f || a < 0.999f ||
       gfx_desliza_atual != 0.0f || snapAtivo || base <= 0.002f || base >= 1.0f) return 0;
   if (!(r.x <= 0.0f && r.y <= 0.0f && r.x + r.w >= NV_TELA_W && r.y + r.h >= NV_TELA_H)) return 0;
-  if (progs[GFX_ARTE].foco < 0 || progs[GFX_ARTE].par < 0) return 0;
+  { const Programa *p = progDe(GFX_ARTE);
+    if (!p->prog || p->foco < 0 || p->par < 0) return 0; }
   gfx_rect(r, tex, GFX_ARTE, base, aEsq, aDir, 0.0f, 1, 1, 1, 1.0f);
   return 1;
 }
@@ -2318,7 +2379,7 @@ static void vidroDesenho(GfxRect r, GLuint tex, GfxModo modo, float foco, float 
       (vidroDegradou && ajustes_vidro_qualidade() == 0) ||
       (!ajustes_vidro() && !vidroNRegAnt && !vidroNVidros))
     return;
-  P = &progs[modo];
+  P = progDe(modo);
   // Only what can reach the pixels the glasses read decides reuse. Unsettled
   // easing drifts below 1/256 forever (detail veil, logo, island shadow), a
   // draw wholly off the screen paints nothing, a draw outside what last
@@ -2467,7 +2528,7 @@ void gfx_ambiente_descarregar_fora(const GfxRect *furos, int n) {
   float g;
   dinDescarregar();
   if (!ambPendente) return;
-  if (n > 4 || giroOn || ambPendAlfa < 0.999f || progs[GFX_SNAP].sub < 0) { gfx_ambiente_descarregar(); return; }
+  if (n > 4 || giroOn || ambPendAlfa < 0.999f || progDe(GFX_SNAP)->sub < 0) { gfx_ambiente_descarregar(); return; }
   for (i = 0; i < n; i++) {   // em fracao da tela, como o uSub
     GfxRect f = furos[i];
     GFX_TR_RECT(f.x, f.y, f.w, f.h);
@@ -2646,7 +2707,7 @@ void gfx_rect(GfxRect r, GLuint tex, GfxModo modo, float foco,
   if (dinPendente) {
     if (modo == GFX_VITRINE && tex && !giroOn && !snapAtivo && !miniAtiva && !recorteAtivo &&
         raio <= 0.0f && ca * gfx_opacidade_grupo >= 0.999f && gfx_desliza_atual == 0.0f &&
-        progs[GFX_VITRINE_DIN].din >= 0 && !((gfx_modos_desligados >> (unsigned)GFX_FUNDO_DIN) & 1ull)) {
+        progDe(GFX_VITRINE_DIN)->prog && progs[GFX_VITRINE_DIN].din >= 0 && !((gfx_modos_desligados >> (unsigned)GFX_FUNDO_DIN) & 1ull)) {
       float rx = r.x, ry = r.y, rw = r.w, rh = r.h;   // r ja em coordenadas de tela
       if (rx <= 0.0f && rx + rw >= NV_TELA_W && ry <= 0.0f && rh > 0.0f) {
         memcpy(din, dinPend, sizeof din);
@@ -2679,7 +2740,7 @@ void gfx_rect(GfxRect r, GLuint tex, GfxModo modo, float foco,
       ambIntacta && ambFonte &&
       nv_ambiente_forca > 0.001f && !efeitosMinimos && !snapAtivo &&
       parx <= 0.5f && ca * gfx_opacidade_grupo >= 0.999f && gfx_desliza_atual == 0.0f &&
-      progs[modo].ambOn >= 0)
+      progDe(modo)->ambOn >= 0)
     comAmb = 1;
   // SO A RAMPA (uPar.x) SOBRE O TRAILER DO HERO (#290): o veu tem de fundir
   // no MESMO fundo em que a arte parada funde. Com a luz ambiente esse fundo e
@@ -2687,7 +2748,7 @@ void gfx_rect(GfxRect r, GLuint tex, GfxModo modo, float foco,
   // cor; a mistura continua ligada (o veu e alfa sobre o furo do video).
   else if ((modo == GFX_HERO || modo == GFX_HERO_CHEIO) && parx > 0.5f && ambFonte &&
            nv_ambiente_forca > 0.001f && !efeitosMinimos && !snapAtivo &&
-           progs[modo].ambOn >= 0)
+           progDe(modo)->ambOn >= 0)
     veuAmb = 1;
   // SEM luz ambiente, a mesma arte com alfa 1 ja saia com alfa 1 em todo
   // pixel (c misturada no fundo pelo proprio shader): a mistura era um no-op
@@ -2782,7 +2843,8 @@ void gfx_rect(GfxRect r, GLuint tex, GfxModo modo, float foco,
     gfx_fill_gpu += ag;
     if (blendLigado && !comAmb && !opaco) gfx_fill_gpu_mist += ag;
   }
-  Programa *P = &progs[modo];
+  Programa *P = progDe(modo);
+  if (!P->prog) return;   // o driver recusou este shader: falta um enfeite, nao o app
   if (progAtual != (int)modo) { glUseProgram(P->prog); progAtual = (int)modo; gfx_n_prog++; }
   // Uniform que o shader do modo nao declara volta como -1 do link; passar -1
   // ao glUniform e no-op valido mas ainda paga a travessia da chamada GL. Num
@@ -2985,7 +3047,7 @@ void gfx_sombra_vazada(GfxRect s, float foco, float parx, float raio, float cr, 
   x0 = (furo.x - s.x) / s.w; x1 = (furo.x + furo.w - s.x) / s.w;
   y0 = (furo.y - s.y) / s.h; y1 = (furo.y + furo.h - s.y) / s.h;
   if (furo.w <= 0.0f || furo.h <= 0.0f || x0 <= 0.0f || y0 <= 0.0f || x1 >= 1.0f || y1 >= 1.0f ||
-      progs[GFX_SOMBRA].sub < 0) {
+      progDe(GFX_SOMBRA)->sub < 0) {
     gfx_rect(s, 0, GFX_SOMBRA, foco, parx, 0, raio, cr, cg, cb, ca);
     return;
   }
@@ -3029,7 +3091,8 @@ int gfx_hero_camadas(GfxRect r, GfxModo modo, GLuint texA, float aspA, float alf
   else if (modo == GFX_HERO_CHEIO) cam = GFX_HERO_CHEIO_CAM;
   else return 0;
   if (!texA && !texB) return 0;
-  if (efeitosMinimos || snapAtivo || gfx_desliza_atual != 0.0f || progs[cam].texB < 0) return 0;
+  if (efeitosMinimos || snapAtivo || gfx_desliza_atual != 0.0f) return 0;
+  if (!progDe(cam)->prog || progs[cam].texB < 0) return 0;
   if (gfx_modos_desligados && ((gfx_modos_desligados >> (unsigned)modo) & 1ull)) return 0;
   // Com a luz imersiva o fundo e a luz assada: ela precisa existir e estar
   // intacta (nada desenhado por cima ainda neste quadro).
@@ -3511,7 +3574,7 @@ void gfx_cor_painel(GfxRect r, float raio, float cr, float cg, float cb, float c
   if (escAtiva != 1.0f) { r.x *= escAtiva; r.y *= escAtiva; r.w *= escAtiva; r.h *= escAtiva; }
   m = raio * r.h + 2.0f;
   if (raio <= 0.0f || ca * gfx_opacidade_grupo != 1.0f || snapAtivo || miniAtiva || giroOn ||
-      gfxTr.on || recorteAtivo || progs[GFX_COR].sub < 0 ||
+      gfxTr.on || recorteAtivo || progDe(GFX_COR)->sub < 0 ||
       (nv_grad_ativo && cr == nv_acento_viva[0] && cg == nv_acento_viva[1] && cb == nv_acento_viva[2]) ||
       gfx_osd_mult < 0.999f || gfx_hdr_ui < 0.999f ||
       r.w - 2.0f * m < 64.0f || r.h - 2.0f * m < 64.0f) {
@@ -3566,7 +3629,7 @@ void gfx_anel(GfxRect r, float raio, float esp,
   // rect, other uSub, so each fragment is identical to the whole draw). Only
   // the corners need the radius; between them the edges are stroke + 2 thick.
   { float m = (raio * r.h > esp ? raio * r.h : esp) + 2.0f, e = esp + 2.0f;
-    if (r.w * r.h >= 40000.0f && r.w > 4.0f * m && r.h > 4.0f * m && progs[GFX_ANEL].sub >= 0) {
+    if (r.w * r.h >= 40000.0f && r.w > 4.0f * m && r.h > 4.0f * m && progDe(GFX_ANEL)->sub >= 0) {
       float x0 = m / r.w, x1 = 1.0f - x0, y0 = m / r.h, y1 = 1.0f - y0;
       float ex = e / r.w, ey = e / r.h;
       const float f[8][4] = { { 0, 0, x0, y0 }, { x1, 0, 1, y0 }, { 0, y1, x0, 1 }, { x1, y1, 1, 1 },
@@ -4641,7 +4704,7 @@ void gfx_luz_canto(GfxRect r, float raio, float cx, float cy, float alcance,
   x0 = x0 < 0.0f ? 0.0f : x0; y0 = y0 < 0.0f ? 0.0f : y0;
   x1 = x1 > 1.0f ? 1.0f : x1; y1 = y1 > 1.0f ? 1.0f : y1;
   if (x1 <= x0 || y1 <= y0) return;
-  if (progs[GFX_LUZ].sub < 0 || (x0 <= 0.0f && y0 <= 0.0f && x1 >= 1.0f && y1 >= 1.0f)) {
+  if (progDe(GFX_LUZ)->sub < 0 || (x0 <= 0.0f && y0 <= 0.0f && x1 >= 1.0f && y1 >= 1.0f)) {
     gfx_rect(r, 0, GFX_LUZ, alcance / r.h, cx / r.w, cy / r.h, raio, cr, cg, cb, ca);
     return;
   }
@@ -5328,7 +5391,7 @@ void gfx_mini_terminar(void) {
   GFX_OUTRO_FIM();
 }
 void gfx_tex_aquecer(GLuint tex) {
-  if (!tex || !progs[GFX_SNAP].prog || miniAtiva || snapAtivo) return;
+  if (!tex || miniAtiva || snapAtivo || !progDe(GFX_SNAP)->prog) return;
   if (!gfx_mini_alvo(&warmAlvo, 1, 1)) return;
   float clear[4];
   float grupo = gfx_opacidade_grupo, aspecto = gfx_tex_aspect_atual;
