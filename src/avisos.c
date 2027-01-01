@@ -1,3 +1,4 @@
+#include "semconta.h"
 #include "arranque.h"
 #include "avisos.h"
 #include "queda.h"
@@ -1116,7 +1117,7 @@ void avisos_atualizar(float dt, Uint32 agora) {
 #ifdef NV_LEVE
   canalProximo = agora + AV_CANAL_INTERVALO_MS;   // build de diagnostico: sem canal
 #endif
-  if (agora >= canalProximo && !canalVivo) {
+  if (!NV_SEM_CANAL && agora >= canalProximo && !canalVivo) {
     canalVivo = 1;
     canalProximo = agora + AV_CANAL_INTERVALO_MS;
     if (pthread_create(&fioCanal, NULL, fioCanalFn, NULL) == 0) pthread_detach(fioCanal);

@@ -67,6 +67,15 @@
 // builds o laco de desenho e o de sempre.
 #define NV_REPOUSO      NV_LOCAL
 
+// SEM O CANAL DE AVISOS do projeto original (avisos.json no GitHub dele, a cada 30 min):
+// fala de versoes e defeitos que nao sao os desta build. Os avisos locais seguem.
+#define NV_SEM_CANAL    NV_LOCAL
+
+// DESTAQUE PARADO COM A TELA COBERTA: sem o foco da janela (protetor de tela da TV, menu
+// da TV) o carrossel da Home espera. Cada troca acordava o app (repouso.h) e abria uma arte
+// de tela cheia que ninguem via.
+#define NV_PAUSA_COBERTO NV_LOCAL
+
 // Textos novos, de telas que so esta build tem. As frases que falavam da conta sao
 // trocadas em i18n() (semconta_textos.h).
 #define NV_LOCAL_TXT_NOVO   "Cole o link do manifest.json do addon. Com \"Digitar pelo celular\" dá para colar vários de uma vez, separados por espaço."

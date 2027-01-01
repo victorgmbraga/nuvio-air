@@ -49,6 +49,7 @@ namespace NuvioTpk
         [DllImport("libnuvio.so")] static extern void nv_tpk_tecla(string nome, int apertou);
         [DllImport("libnuvio.so")] static extern void nv_tpk_log(string linha);
         [DllImport("libnuvio.so")] static extern void nv_tpk_ciclo(int memoria);
+        [DllImport("libnuvio.so")] static extern void nv_tpk_foco(int tem);
         [DllImport("libdl.so.2")] static extern IntPtr dlopen(string path, int flags);
         [DllImport("libdl.so.2")] static extern IntPtr dlerror();
         [DllImport("libcapi-appfw-application.so.0")] static extern IntPtr app_get_data_path();
@@ -236,7 +237,7 @@ namespace NuvioTpk
             try
             {
                 janela.VisibilityChanged += (s, e) => { if (!e.Visibility) { try { nv_tpk_ciclo(0); } catch (EntryPointNotFoundException) { } } principalVisivel = e.Visibility; Etapa("note main-window visible=" + e.Visibility + Contagem()); Janela("principal visivel=" + e.Visibility, false); };
-                janela.FocusChanged += (s, e) => { Etapa("note main-window focus=" + e.FocusGained + Contagem()); if (e.FocusGained) SobeGlSePreciso("main-window focus"); };
+                janela.FocusChanged += (s, e) => { if (JanelaUnica) { try { nv_tpk_foco(e.FocusGained ? 1 : 0); } catch (EntryPointNotFoundException) { } } Etapa("note main-window focus=" + e.FocusGained + Contagem()); if (e.FocusGained) SobeGlSePreciso("main-window focus"); };
             }
             catch (Exception e) { Etapa("note main-window events unavailable " + e.GetType().Name + ": " + e.Message); }
 

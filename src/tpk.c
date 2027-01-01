@@ -466,6 +466,13 @@ void nv_tpk_ciclo(int memoria) {
   pthread_mutex_unlock(&trava);
 }
 
+// Foco da janela, so nos hosts de janela unica (Tizen 8/9): com o GLWindow por cima, a
+// principal nunca tem o foco. Uma tecla tambem vale como foco, caso o evento de volta falhe.
+static volatile int semFoco;
+__attribute__((visibility("default")))
+void nv_tpk_foco(int tem) { semFoco = !tem; }
+int tpk_coberto(void) { return semFoco; }
+
 // Tecla do controle, pelo nome que o NUI da (Key.KeyPressedName). Vem do fio
 // principal do .NET; SDL_PushEvent e seguro de qualquer fio.
 __attribute__((visibility("default")))
@@ -473,7 +480,7 @@ void nv_tpk_tecla(const char *nome, int apertou) {
   // A tabela mora em tpkteclas.c, para o simulador do Mac usar a mesma.
   SDL_Event e;
   if (!nome) return;
-  if (apertou) tpkdesp_tecla(nome);
+  if (apertou) { semFoco = 0; tpkdesp_tecla(nome); }
   if (tpkteclas_evento(nome, apertou, &e)) SDL_PushEvent(&e);
 }
 #endif

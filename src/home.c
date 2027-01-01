@@ -1,3 +1,4 @@
+#include "semconta.h"
 #include "imdbnota.h"
 // Home nativa compatível com a interface moderna do Nuvio 1.0.1 legacy:
 // hero no topo, rail fixa à esquerda e fileiras horizontais de posters. A
@@ -3736,6 +3737,9 @@ static void home_atualizar_(float dt, Uint32 agora) {
   // observada e a seleção de logo poderia divergir do detalhe que acabou de
   // sair. O relógio é rearmado na volta, preservando a escolha visível.
   const int heroOculto = detail_aberto() || player_aberto() || homeOculta || homePainel;
+#if NV_PAUSA_COBERTO && defined(NV_TPK)
+  if (tpk_coberto()) heroTrocaEm = agora + NV_HERO_INTERVALO_MS;
+#endif
   if (homePainel) homePainelFoi = 1;
   static int heroOcultoAntes;
   if (heroOculto) {

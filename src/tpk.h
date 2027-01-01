@@ -20,6 +20,7 @@ int   tpk_gl_intervalo(int intervalo);
 void  tpk_tamanho(int *w, int *h);
 void  tpk_pedir_saida(int w, int h);
 int   tpk_gl_atributo(SDL_GLattr a, int *v);
+int   tpk_coberto(void);   // 1 = a janela esta sem o foco (protetor de tela ou menu da TV)
 
 // A janela continua sendo do SDL (dummy): SDL_GetWindowSize e a fila de
 // eventos seguem valendo. Sem SDL_WINDOW_OPENGL, que o dummy recusa.
