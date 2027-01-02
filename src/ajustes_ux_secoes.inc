@@ -240,7 +240,7 @@ static int ajCenaSecao(int op) {
     case AJ_LEG_MOSTRAR: case AJ_AUD_LINGUA: case AJ_AUD_LINGUA2: case AJ_LEG_LINGUA: case AJ_LEG_SYNC_AUTO: case AJ_LEG_SYNC_AUDIO: case AJ_LEG_FORCADA: return AJC_IDI_FAIXAS;
     case AJ_LEG_LINGUA2: case AJ_LEG2_POS: case AJ_LEG2_TAMANHO: case AJ_LEG2_COR: case AJ_LEG2_FUNDO: case AJ_LEG2_BORDA:
     case AJ_LEG_CONTORNO_COR:
-      return AJC_IDI_LEGENDA2;
+      return NV_SEM_LEG2 ? AJC_IDI_FAIXAS : AJC_IDI_LEGENDA2;
     case AJ_XTREAM_SERVIDOR: case AJ_XTREAM_USUARIO: case AJ_XTREAM_SENHA: case AJ_XTREAM_CONTA:
     case AJ_GUIA_FONTE: case AJ_GUIA_RECARREGAR: case AJ_M3U_URL: case AJ_M3U_EPG: case AJ_M3U_LIMPAR:
     case AJ_XTREAM_CONEXOES: case AJ_XTREAM_LIMPAR: case AJ_STALKER_PORTAL: case AJ_STALKER_MAC: case AJ_STALKER_LIMPAR: case AJ_EPG_PAIS:
@@ -436,8 +436,35 @@ static void ajcHomeFileiras(int A) {
       txt_desenhar(l, CX(604 - w2 * 0.5f) - l.w * 0.5f, CY(241) - l.h * 0.5f); }
     ajcFoco(AJ_FIL_LIMITE, 604 - w2, 231, w2, 20, 10); }
 }
+// O menu na barra do alto (NV_SO_NO_TOPO, semconta.h), com os itens que as opcoes ligam e desligam.
+static void ajcHomeTopo(int A) {
+  static const struct { const char *nome; int op; } IT[6] = {
+    { "Início", -1 }, { "Biblioteca", -1 }, { "Agenda", AJ_MENU_AGENDA }, { "Perfil", AJ_MENU_PERFIL }, { "Ajustes", -1 }, { NULL, AJ_MIC_BUSCA } };
+  float lg[6], w = 12, x;
+  int i;
+  ajCenaArte(ajArte(AJA_FUNDO, A), (GfxRect){ ajc.x, ajc.y, 640 * ajc.s, ajc.h }, 22, 0.15f);
+  gfx_veu_css((GfxRect){ ajc.x, ajc.y, 640 * 0.6f * ajc.s, ajc.h }, 2, 0, 1.0f, 0.75f);
+  if (ajLogo(ajArte(AJA_LOGO, A), CX(36), CY(170), 230 * ajc.s, 70 * ajc.s, 1) <= 0) ajcTxt(ajTituloN(A), 22, 1, 36, 190, 300, 1);
+  CACC(36, 256, 104, 30, 1);
+  for (i = 0; i < 6; i++) {
+    lg[i] = IT[i].op >= 0 && !ajOpcaoDisponivel(IT[i].op) && IT[i].nome ? 0
+          : IT[i].nome ? ajcTxt(IT[i].nome, 13, i == 0, 0, 0, 0, 0) + 24 : 34;   // a Busca e so o icone
+    w += lg[i];
+  }
+  x = 320 - w * 0.5f;
+  CVID(x, 24, w, 40, 20);
+  for (x += 6, i = 0; i < 6; x += lg[i++]) {
+    float al = IT[i].nome && IT[i].op >= 0 ? ON(IT[i].op) : 1.0f;
+    if (!lg[i]) continue;
+    if (i == 0) gfx_cor(CR(x, 30, lg[i], 28), 0.5f, 1, 1, 1, 0.16f);
+    if (IT[i].nome) ajcTxt(IT[i].nome, 13, i == 0, x + 12, 36, 0, (i == 0 ? 1.0f : 0.75f) * al);
+    else CICON("aj_search", x + 8, 35, 18, 0.85f);
+    if (IT[i].op >= 0) ajcFoco(IT[i].op, x, 30, lg[i], 28, 14);
+  }
+}
 // Barra lateral: o menu do app, com os itens que as opcoes ligam e desligam.
 static void ajcHomeBarra(int A) {
+  if (NV_SO_NO_TOPO) { ajcHomeTopo(A); return; }
   static const struct { const char *ico, *nome; int op; } IT[7] = {
     { "aj_house", "Início", -1 }, { "aj_search", "Buscar", AJ_DESCOBRIR }, { "aj_compass", "Explorar", AJ_MENU_EXPLORAR },
     { "aj_tv-minimal-play", "Guia TV", AJ_MENU_GUIA }, { "aj_calendar", "Agenda", AJ_MENU_AGENDA },
@@ -893,7 +920,8 @@ static void ajcRepDurante(int A) {
     CVID(36, 280, w2, 28, 14); CICON("aj_corner-up-left", 46, 285, 16, 0.85f);
     ajcTxt(textoValor(AJ_SAIDA_PLAYER), 11, 1, 70, 287, 220, 0.9f);
     ajcFoco(AJ_SAIDA_PLAYER, 36, 280, w2, 28, 14); }
-  { float w3 = ajcTxt(textoValor(AJ_PROPORCAO_PADRAO), 11, 1, 0, 0, 160, 0) + 44;
+  if (!NV_SEM_PROPORCAO) {
+    float w3 = ajcTxt(textoValor(AJ_PROPORCAO_PADRAO), 11, 1, 0, 0, 160, 0) + 44;
     CVID(372, 150, w3, 28, 14); CICON("aj_maximize-2", 382, 155, 16, 0.85f);
     ajcTxt(textoValor(AJ_PROPORCAO_PADRAO), 11, 1, 406, 157, 160, 0.9f);
     ajcFoco(AJ_PROPORCAO_PADRAO, 372, 150, w3, 28, 14); }
@@ -960,16 +988,17 @@ static void ajcIdiFaixas(int A) {
   n = 5;
 #endif
   if (ajc.op == AJ_LEG_SYNC_AUDIO) n = 5;
+  if (NV_SEM_LEG2) { OP[2] = OP[3]; OP[3] = OP[4]; n--; }
   if (ajc.op == AJ_AUD_LINGUA2) OP[0] = AJ_AUD_LINGUA2;   // a linha em foco no lugar da principal
   CIMG(ajArte(AJA_FUNDO, A), 0, 0, 640, 360, 22, 1);
   gfx_veu_css(CR(0, 220, 640, 140), 0, 0, 1.0f, 0.6f);
   gfx_cor(CR(70, 296, 260, 20), 0.25f, 0, 0, 0, 0.55f); CBAR(80, 302, 240, 0.95f);
-  gfx_cor(CR(100, 22, 200, 20), 0.25f, 0, 0, 0, 0.55f); CBAR(110, 28, 180, 0.85f);
+  if (!NV_SEM_LEG2) { gfx_cor(CR(100, 22, 200, 20), 0.25f, 0, 0, 0, 0.55f); CBAR(110, 28, 180, 0.85f); }
   CVID(372, 30, 240, 300, 22);
   for (i = 0; i < n; i++) {
     float by = 50 + i * (n == 5 ? 54 : 66);
     if (OP[i] == ajc.op) gfx_cor(CR(382, by - 6, 220, 56), 0.3f, 1, 1, 1, 0.12f);
-    CICON(IC[i], 394, by + 4, 18, 0.85f);
+    CICON(IC[i + (NV_SEM_LEG2 && i > 1)], 394, by + 4, 18, 0.85f);
     ajcTxt(rotuloOpcao(OP[i]), 11, 0, 420, by + 4, 176, 0.6f);
     ajcTxt(textoValor(OP[i]), 13, 1, 420, by + 22, 176, 1);
   }
@@ -1174,6 +1203,13 @@ static void ajcConSocial(int A) {
 // Debrid: o cofre, uma linha por servico com o estado da chave. As chaves do
 // MDBList e do Fanart moram junto do que elas liberam (Notas, De onde vem a arte).
 static void ajcConChaves(int A) {
+  if (NV_SO_TORBOX) {
+    ajCenaArte(ajArte(AJA_FUNDO, A), (GfxRect){ ajc.x, ajc.y, 640 * ajc.s, ajc.h }, 22, 0.66f);
+    CVID(36, 106, 568, 148, 24);
+    ajcLinha(AJ_DEBRID_TB, "aj_key-round", 50, 124, 540, 46, 1);
+    ajcLinha(AJ_DEBRID_TB_TESTAR, "aj_shield-check", 50, 190, 540, 46, 1);
+    return;
+  }
   static const int OP[5] = { AJ_DEBRID_RD, AJ_DEBRID_TB, AJ_DEBRID_PM, AJ_DEBRID_AD, AJ_DEBRID_AD_TESTAR };
   int i;
   ajCenaArte(ajArte(AJA_FUNDO, A), (GfxRect){ ajc.x, ajc.y, 640 * ajc.s, ajc.h }, 22, 0.66f);

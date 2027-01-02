@@ -155,8 +155,18 @@ static void ajcHMenuItem(int op, const char *ico) {
   int i, j;
   its[0] = "aj_house"; its[1] = "aj_search"; its[2] = ico; its[3] = "aj_library"; its[4] = "aj_settings-2";
   ajcHTela(40, 24, 560, 280, 1);
-  ajc_painel(50, 32, 168, 264, 14, 1);
-  for (i = 0; i < 5; i++) {
+  if (NV_SO_NO_TOPO) {   // semconta.h: a barra no alto; o item entra e sai entre os vizinhos
+    float w = 4 * 52 + 52 * k + 8, x = 320 - w * 0.5f;
+    ajc_painel(x, 32, w, 44, 22, 1);
+    for (x += 12, i = 0; i < 5; i++) {
+      float s = i == 2 ? k : 1;
+      if (s < 0.02f) continue;
+      ajcHItemRail(x, 37, 34, its[i], i == 2, 0, s);
+      if (i == 2) ajc_foco(x - 4, 34, 42, 40, 12, k * (0.4f + 0.6f * p));
+      x += 52 * s;
+    }
+  } else ajc_painel(50, 32, 168, 264, 14, 1);
+  for (i = 0; i < 5 && !NV_SO_NO_TOPO; i++) {
     float s = i == 2 ? k : 1;
     if (s < 0.02f) continue;
     ajcHItemRail(62, y, 34, its[i], i == 2, s, s);
@@ -164,7 +174,7 @@ static void ajcHMenuItem(int op, const char *ico) {
     y += 46 * s;
   }
   // a tela do item: so existe (clara) quando a barra tem o item
-  { float a = 0.18f + 0.82f * k, x0 = 238, y0 = 44;
+  { float a = 0.18f + 0.82f * k, x0 = NV_SO_NO_TOPO ? 146 : 238, y0 = NV_SO_NO_TOPO ? 92 : 44;
     if (op == AJ_MENU_EXPLORAR) {   // filtros + grade de cartazes
       for (i = 0; i < 3; i++) ajc_neutro(x0 + i * 60, y0, 52, 18, 9, a);
       ajc_acento_ret(x0, y0, 52, 18, 9, a * 0.9f);
@@ -183,7 +193,7 @@ static void ajcHMenuItem(int op, const char *ico) {
       }
       ajc_acento_ret(x0 + 172, y0 - 4, 3, 252, 1.5f, a);
     } else if (op == AJ_MENU_AGENDA) {   // grade de dias com estreias
-      for (j = 0; j < 4; j++) for (i = 0; i < 7; i++) {
+      for (j = 0; j < (NV_SO_NO_TOPO ? 3 : 4); j++) for (i = 0; i < 7; i++) {
         int est = (i * 3 + j * 5) % 7 == 0;
         float cx = x0 + i * 46, cy = y0 + j * 62;
         if (est) ajcHBloco(cx, cy, 40, 54, i + j, a);
@@ -200,8 +210,9 @@ static void ajcHMenuItem(int op, const char *ico) {
       }
       for (i = 0; i < 9; i++) {
         float h = 30 + ((i * 47) % 90);
-        if (i == 6) ajc_acento_ret(x0 + 6 + i * 36, y0 + 230 - h, 26, h, 5, a);
-        else ajc_ret(x0 + 6 + i * 36, y0 + 230 - h, 26, h, 5, 0.9f, 0.9f, 0.92f, 0.28f * a);
+        float yb = y0 + (NV_SO_NO_TOPO ? 202 : 230);
+        if (i == 6) ajc_acento_ret(x0 + 6 + i * 36, yb - h, 26, h, 5, a);
+        else ajc_ret(x0 + 6 + i * 36, yb - h, 26, h, 5, 0.9f, 0.9f, 0.92f, 0.28f * a);
       }
     } }
   ajcChaveCanto(k);

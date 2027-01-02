@@ -1954,7 +1954,7 @@ int stream_torrents_para_p2p(void) {
   int p2p = descartadosP2P;
   if (!debrid_ativo()) p2p += descartadosSemDebrid - descartadosP2P;
   if (p2p <= 0 || p2p_ativo()) return 0;
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || NV_SEM_P2P
   return 0;
 #else
   return (ajustes_p2p_url()[0] || atomic_load(&motorP2pParaDica)) ? p2p : 0;

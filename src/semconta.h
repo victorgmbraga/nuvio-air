@@ -62,6 +62,28 @@
 // partir daqui" da pagina do titulo, que abria a mesma tela. app.c recusa a troca para ela.
 #define NV_SEM_EXPLORAR NV_LOCAL
 
+// MENOS BOTOES, a pedido do dono desta TV (02/01/2027):
+//   NV_SEM_PROPORCAO  o video sai sempre em "Original": sem o botao do player, sem a tecla 0 e sem a
+//                     "Proporcao padrao" de Ajustes. O modo que estava gravado deixa de valer.
+//   NV_SEM_ARTE       sem "Trocar arte" no "..." da pagina do titulo. A arte ja escolhida fica.
+//   NV_SEM_SINOPSE    sem "Ler sinopse" no mesmo menu. A do episodio (segurar OK nele) segue.
+#define NV_SEM_PROPORCAO NV_LOCAL
+#define NV_SEM_ARTE      NV_LOCAL
+#define NV_SEM_SINOPSE   NV_LOCAL
+//   NV_SEM_LEG2       uma legenda so: sem a segunda no player, na folha de legendas e em Ajustes.
+//   NV_LEG_BRILHO     a "Opacidade" da legenda vira "Brilho": a letra escurece e segue inteira, em
+//                     vez de deixar o filme aparecer atraves dela. Os quatro niveis sao os mesmos.
+//   NV_SEM_LISTA      Ajustes so em Painel.
+//   NV_SEM_P2P        nenhum torrent toca sem debrid, nem por servidor da rede.
+//   NV_SO_TORBOX      de debrid, so o TorBox. Chave gravada de outro servico nao e usada.
+//   NV_SO_NO_TOPO     o menu e sempre a barra no alto da tela (na Dinamica ele ja e).
+#define NV_SEM_LEG2      NV_LOCAL
+#define NV_LEG_BRILHO    NV_LOCAL
+#define NV_SEM_LISTA     NV_LOCAL
+#define NV_SEM_P2P       NV_LOCAL
+#define NV_SO_TORBOX     NV_LOCAL
+#define NV_SO_NO_TOPO    NV_LOCAL
+
 // REPOUSO: com a tela parada, o app desenha um quadro a cada 83 ms em vez de 60 por
 // segundo (repouso.h). So aqui porque so a S95D vai usar e provar isto; nas outras
 // builds o laco de desenho e o de sempre.

@@ -1787,7 +1787,7 @@ static const Opcao OPCOES[AJ_N] = {
   NUM("Tamanho", TXT_LEG_PCT_MIN, TXT_LEG_PCT_MAX, 10, "%"),
   ESC("Fonte da legenda", V_FONTE_UI, TXT_FAMILIA_N),
   ESC("Cor", V_LEG_COR, VIDEO_LEG_NCORES),
-  ESC("Opacidade", V_LEG_OPAC, 4),
+  ESC(NV_LEG_BRILHO ? "Brilho" : "Opacidade", V_LEG_OPAC, 4),
   ESC("Fundo", V_LEG_FUNDO, 5),
   ESC("Posição", V_LEG_POS, 8),
   ESC("Borda", V_LEG_BORDA, 3),
@@ -2924,7 +2924,7 @@ int ajustes_esmaecer(void)         { if (NV_SEM_DESCANSO) return 0; int v = valo
 int ajustes_descanso_estilo(void)  { int v = valor[AJ_DESCANSO_ESTILO]; return v < 0 || v > 2 ? 0 : v; }
 int ajustes_descanso_fonte(void)   { int v = valor[AJ_DESCANSO_FONTE]; return v < 0 || v > 1 ? 0 : v; }
 // #202: -1 = ultimo modo usado; 0..7 = PlrAspecto a aplicar ao abrir o video.
-int ajustes_proporcao_padrao(void) { int v = valor[AJ_PROPORCAO_PADRAO]; return v < 1 || v > 8 ? -1 : v - 1; }
+int ajustes_proporcao_padrao(void) { if (NV_SEM_PROPORCAO) return 0; int v = valor[AJ_PROPORCAO_PADRAO]; return v < 1 || v > 8 ? -1 : v - 1; }
 // Experimental HDR menus left the menu: off everywhere, even if saved as on.
 int ajustes_hdr_interface(void) { return 0; }
 int ajustes_tunneling(void) {
@@ -3163,12 +3163,13 @@ float ajustes_tamanho_ajustes(void) {
   return ajRetrato() ? s * 1.25f : s;
 }
 // The phone always uses List. Keep the stored TV preference unchanged.
-static int ajLayoutSelecionavel(void) { return !telefoneui_ativo(); }
+static int ajLayoutSelecionavel(void) { return !NV_SEM_LISTA && !telefoneui_ativo(); }
 #ifdef NV_SEM_CONTA
 // FORA DESTA BUILD (semconta.h): servidores pessoais, TV ao vivo, escolha de
 // perfil, logo Classico, Guia de uso, o tour da 2.0, a interface de vidro e a tela de
-// descanso, a aba Explorar. Nenhum atalho leva a elas. O desfoque da barra lateral vai junto: e do mesmo
-// efeito, e nesta TV so a previa dele existia.
+// descanso, a aba Explorar, a proporcao do video, a segunda legenda, os Ajustes em lista, o P2P, os debrid
+// que nao sao o TorBox e o menu na lateral. Nenhum atalho leva a elas. O desfoque da barra lateral vai
+// junto: e do mesmo efeito do vidro, e nesta TV so a previa dele existia.
 static int ajRemovido(int op) {
   switch (op) {
     case AJ_JF_LIGADO: case AJ_JF_SERVIDOR: case AJ_JF_ENTRAR: case AJ_JF_SAIR:
@@ -3189,9 +3190,14 @@ static int ajRemovido(int op) {
     case AJ_VIDRO: case AJ_VIDRO_CONTORNO: case AJ_VIDRO_OPAC: case AJ_VIDRO_FOSCO:
     case AJ_VIDRO_QUALIDADE: case AJ_RAIL_BLUR:
     case AJ_ESMAECER: case AJ_DESCANSO_ESTILO: case AJ_DESCANSO_FONTE:
-    case AJ_MENU_EXPLORAR:
+    case AJ_MENU_EXPLORAR: case AJ_PROPORCAO_PADRAO:
+    case AJ_LEG_LINGUA2: case AJ_LEG_CONTORNO_COR: case AJ_LAYOUT_AJUSTES:   // a "Cor da borda" da legenda faz o mesmo
+    case AJ_P2P_LIGADO: case AJ_P2P_URL: case AJ_P2P_TESTAR: case AJ_P2P_LIMITE: case AJ_P2P_DESTINO:
+    case AJ_DEBRID_RD: case AJ_DEBRID_PM: case AJ_DEBRID_AD:
+    case AJ_DEBRID_RD_TESTAR: case AJ_DEBRID_PM_TESTAR: case AJ_DEBRID_AD_TESTAR:
+    case AJ_MENU_TOPO: case AJ_RAIL: case AJ_RAIL_MODERNA:
       return 1;
-    default: return 0;
+    default: return ajLegendaSecundaria(op);
   }
 }
 // O QUE SO FAZ SENTIDO COM A CONTA OU COM UM SERVIDOR QUE ESTA BUILD NAO TEM
@@ -3251,7 +3257,7 @@ static int ajOpcaoDisponivel(int op) {
 #endif
   return op != AJ_LAYOUT_AJUSTES || ajLayoutSelecionavel();
 }
-int ajustes_layout_lista(void) { return !ajLayoutSelecionavel() || valor[AJ_LAYOUT_AJUSTES] == 1; }
+int ajustes_layout_lista(void) { if (NV_SEM_LISTA) return telefoneui_ativo(); return !ajLayoutSelecionavel() || valor[AJ_LAYOUT_AJUSTES] == 1; }
 int ajustes_esconder_logo_trailer(void) { return lig(AJ_LOGO_TRAILER); }
 int ajustes_audio_offset_ms(void) { return audsync_offset_ms(valor[AJ_AUDIO_OFFSET]); }
 int ajustes_legenda_sync_auto(void) { return lig(AJ_LEG_SYNC_AUTO); }
@@ -3456,7 +3462,8 @@ void ajustes_definir_ocultar_filmes_vistos(int ligado) {
 }
 static void riscoNotar(int op, int antes);
 void ajustes_definir_vidro(int ligado) { int a = valor[AJ_VIDRO]; valor[AJ_VIDRO] = ligado ? 0 : 1; AJ_COM_ORIGEM(AJLOG_CENTRAL, gravar()); riscoNotar(AJ_VIDRO, a); }
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || NV_SEM_P2P
+// NV_SEM_P2P (semconta.h) e o mesmo desligado, a pedido.
 // .wgt: o navegador nao abre socket TCP/UDP (motor impossivel) e o P2P fica
 // escondido la (ajustes_ux_tela.inc), inclusive o do servidor Stremio
 // (decisao do dono, a8e7685d). Nem um "p2p" ligado de ajustes.txt antigo vale.
@@ -3640,7 +3647,7 @@ int ajustes_rail_moderna(void)        { return lig(AJ_RAIL_MODERNA); }
 // #461: a barra no topo nao existe no Dinamica (a pilula dela ja e o topo) nem
 // no telefone em retrato (nao cabe).
 int ajustes_menu_topo(void) {
-  return valor[AJ_MENU_TOPO] == 1 && ajustes_home_layout() != HOME_LAYOUT_DINAMICA && !ajRetrato();
+  return (NV_SO_NO_TOPO || valor[AJ_MENU_TOPO] == 1) && ajustes_home_layout() != HOME_LAYOUT_DINAMICA && !ajRetrato();
 }
 int ajustes_abas_estilo(void) { return valor[AJ_ABAS_ESTILO]; }
 void ajustes_definir_abas_estilo(int estilo) {
@@ -4288,7 +4295,7 @@ static void p2pCarregar(void) {
   if (t && !p2p_normalizar_url(t, p2pEndereco, sizeof p2pEndereco)) p2pEndereco[0] = 0;
   free(t);
 }
-const char *ajustes_p2p_url(void) { return p2pEndereco; }
+const char *ajustes_p2p_url(void) { return NV_SEM_P2P ? "" : p2pEndereco; }
 int ajustes_definir_p2p_url(const char *texto) {
   char nova[200] = "";
   size_t i = 0;
@@ -7703,6 +7710,8 @@ static void focarOpcao(int op) {
 // separado de proposito: as duas perguntas sao diferentes e juntas viram um
 // paragrafo que ninguem le do sofa.
 static const char *ajudaOpcaoBase(int op) {
+  if (NV_LEG_BRILHO && op == AJ_LEG1_OPACIDADE)
+    return "Quanto a letra da legenda brilha. Menos brilho deixa a letra mais escura, sem ficar transparente.";
   if (ajLegendaPrincipal(op) || op == AJ_LEG1_RESTAURAR)
     return "Tamanho, fonte, cores, fundo e posição das legendas.";
   if (op >= AJ_LEG2_FONTE && op <= AJ_LEG2_RESTAURAR)
@@ -9093,7 +9102,7 @@ static void faMontar(void) {
     static const char *const nome[4] = { "Real-Debrid", "TorBox", "Premiumize", "AllDebrid" };
     static const char *const serv[4] = { "realdebrid", "torbox", "premiumize", "alldebrid" };
     for (int pos = 0; pos < 4; pos++) for (int id = 0; id < 4; id++)
-      if (fontefalha_provedor_posicao(id) == pos) {
+      if (fontefalha_provedor_posicao(id) == pos && (!NV_SO_TORBOX || id == DEBRID_TB)) {
         FaItem *it = &faItem[faN++]; memset(it, 0, sizeof *it); it->servico = id;
         snprintf(it->nome, sizeof it->nome, "%s", nome[id]);
         snprintf(it->apoio, sizeof it->apoio, "%s", debrid_origem(serv[id]) ? "" : i18n("Não configurado"));
@@ -9187,6 +9196,7 @@ static const char *faResumo(int provedores) {
   }
   static const char *const nome[4] = { "Real-Debrid", "TorBox", "Premiumize", "AllDebrid" };
   buf[0] = 0;
+  if (NV_SO_TORBOX) { snprintf(buf, sizeof buf, "%d", fontefalha_provedor_limite(DEBRID_TB)); return buf; }
   for (int pos = 0; pos < 4; pos++) for (int id = 0; id < 4; id++)
     if (fontefalha_provedor_posicao(id) == pos) {
       size_t u = strlen(buf); snprintf(buf + u, sizeof buf - u, "%s%s", pos ? " › " : "", nome[id]);
@@ -9927,7 +9937,12 @@ static void eventoTela(const SDL_Event *e) {
     if (focoOp == AJ_ADDONS) { pediuAddons = 1; return; }
     if (focoOp == AJ_PLUGINS) { pediuPlugins = 1; return; }
     if (focoOp == AJ_FILTROS_FONTES) { ffAbrir(); return; }
-    if (focoOp == AJ_FALHA_PROVEDOR_ORDEM || focoOp == AJ_FALHA_ADDON_ORDEM) { faAbrir(focoOp == AJ_FALHA_PROVEDOR_ORDEM); return; }
+    if (focoOp == AJ_FALHA_PROVEDOR_ORDEM || focoOp == AJ_FALHA_ADDON_ORDEM) {
+      faAbrir(focoOp == AJ_FALHA_PROVEDOR_ORDEM);
+      // Com um provedor so nao ha ordem: vai direto ao numero, sem a folha no meio.
+      if (NV_SO_TORBOX && focoOp == AJ_FALHA_PROVEDOR_ORDEM) { faAbrirLimite(0); faRetornarFolha = 0; }
+      return;
+    }
     if (focoOp == AJ_FONTE_ORDEM) { frAbrir(3); return; }
     if (focoOp == AJ_FONTE_ADDONS_PERM || focoOp == AJ_FONTE_PLUGINS_PERM) {
       frAbrir(focoOp == AJ_FONTE_PLUGINS_PERM); return;

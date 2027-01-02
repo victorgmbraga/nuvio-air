@@ -2594,7 +2594,7 @@ static Uint32 lembreteEm;
 // e evento nao tem backdrop de fonte nenhuma para escolher.
 static int temArte(void) {
   const CatItem *ci = cat_item(idx);
-  if (!ci || (!ci->imdb[0] && ci->tmdb <= 0)) return 0;
+  if (NV_SEM_ARTE || !ci || (!ci->imdb[0] && ci->tmdb <= 0)) return 0;
   return !strcmp(ci->tipo, "movie") || !strcmp(ci->tipo, "series");
 }
 // "ASSISTIR TRAILER" (#234): a primeira linha da ilha "Mais opcoes". So
@@ -2626,7 +2626,7 @@ static void maisDisponiveis(int d[DMAIS_N]) {
   d[DMAIS_ARTE] = temArte();
   d[DMAIS_RECOMENDAR] = temRecomendar();
   { const char *sin = sinopseDe(idx);
-    d[DMAIS_SINOPSE] = sin && sin[0]; }
+    d[DMAIS_SINOPSE] = !NV_SEM_SINOPSE && sin && sin[0]; }
 }
 static int temMais(void) {
   int d[DMAIS_N], i;

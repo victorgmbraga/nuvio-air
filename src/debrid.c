@@ -1,7 +1,7 @@
 #include "debrid.h"
 #include "rede.h"
 #include "js.h"
-#include "semconta.h"   // NV_TB_RAPIDO
+#include "semconta.h"   // NV_TB_RAPIDO, NV_SO_TORBOX
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -212,6 +212,7 @@ int debrid_servico_disponivel(int q) {
 // pessoa trocou a chave justamente para sair daquele estado.
 static void efetiva(int q) {
   const char *k = chaveLocal[q][0] ? chaveLocal[q] : chaveConta[q];
+  if (NV_SO_TORBOX && q != STB) k = "";   // semconta.h: a gravada fica no arquivo e nao resolve nada
   pthread_mutex_lock(&contaMutex);
   if (strcmp(chave[q], k)) {
     if (q == STB) atomic_fetch_add(&tbGeracao, 1u);
@@ -294,7 +295,7 @@ void debrid_definir_chave_local(const char *servico, const char *k) {
 }
 int debrid_origem(const char *servico) {
   int r, q = servico ? idServico(servico) : -1;
-  if (q < 0) return 0;
+  if (q < 0 || (NV_SO_TORBOX && q != STB)) return 0;
   pthread_mutex_lock(&chaveTrava);
   r = chaveLocal[q][0] ? 2 : chaveConta[q][0] ? 1 : 0;
   pthread_mutex_unlock(&chaveTrava);

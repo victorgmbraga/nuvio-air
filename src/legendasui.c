@@ -1,5 +1,6 @@
 // Subtitle selector and second subtitle drawing. See legendasui.h.
 #include "legendasui.h"
+#include "semconta.h"   // NV_SEM_LEG2
 #include "legfontes.h"
 #include "legenda2.h"
 #include "legenda.h"
@@ -336,13 +337,13 @@ static void montarLinhas(void) {
       linhaFixa(LR_PAR, 0, "par");
       for (i = 0; i < nCand; i++) if (!strcmp(prim, cand[i].id)) linhas[nLinhasV - 1].cand = i;
     }
-    for (slot = 0; slot < 2; slot++)
+    for (slot = 0; slot < (NV_SEM_LEG2 ? 1 : 2); slot++)
       if (estadoSync(slot)) linhaFixa(LR_SYNC, slot, slot ? "sync|s" : "sync|p");
     linhaFixa(LR_MAIS, 0, "mais");
   } else {
     // Same full list and per-slot delay controls as before; the language
     // submenu merely filters this list, without introducing another screen.
-    linhaFixa(LR_ALVO, alvo, "m|alvo");
+    if (!NV_SEM_LEG2) linhaFixa(LR_ALVO, alvo, "m|alvo");
     linhaFixa(LR_ATRASO, alvo, "m|atraso");
     linhaFixa(LR_NENHUMA, alvo, "m|-");
     // Sem idioma preferido (ou com "mostrar todas") o painel abre direto aqui
@@ -506,7 +507,11 @@ static int nAcoes(int slot, const char **rot, int max) {
   return n < 0 ? 0 : n > max ? max : n;
 }
 
+// A primeira legenda da lista inteira: antes dela, "Usar como", Atraso e Desligada.
+#define LU_PRIMEIRA (NV_SEM_LEG2 ? 2 : 3)
 static int temMenu(const LuiLinha *l) {
+  // Com uma legenda so, "Desligada" nao tem o que oferecer alem do proprio OK.
+  if (NV_SEM_LEG2) return l && l->tipo == LR_CAND;
   return l && (l->tipo == LR_CAND || l->tipo == LR_NENHUMA || l->tipo == LR_PAR);
 }
 
@@ -533,6 +538,10 @@ void legendasui_atualizar(float dt) {
   }
 }
 
+// O menu do segure OK: 0 = esta como principal, 1 = como segunda, 2 = ver todas do idioma. Sem a
+// segunda legenda o 1 nao existe e o foco pula de um para o outro.
+#define LU_MENU_PULA (NV_SEM_LEG2 ? 2 : 1)
+#define LU_MENU_N    (NV_SEM_LEG2 ? 2 : 3)
 static void menuEscolher(void) {
   int acao = menuFoco;
   if (acao == 1 && menuTiraSecundaria()) { menu = 0; escolher(1, NULL); return; }
@@ -542,7 +551,7 @@ static void menuEscolher(void) {
     snprintf(verGrupo, sizeof verGrupo, "%s", menuVolta);
     snprintf(verIdioma, sizeof verIdioma, "%s", menuCand.idioma);
     ver = 1; alvo = 0; rolagem = foco = 0; focoChave[0] = 0;
-    montarLinhas(); focar(nLinhasV > 3 ? 3 : 0);
+    montarLinhas(); focar(nLinhasV > LU_PRIMEIRA ? LU_PRIMEIRA : 0);
   } else if (menuTipo == LR_NENHUMA) {
     escolher(acao, NULL);
   } else if (menuCand.id[0]) {
@@ -592,8 +601,8 @@ int legendasui_evento(const SDL_Event *e) {
   } else { okPendente = okLongo = 0; }
   if (menu) {
     if (k == SDLK_LEFT || k == SDLK_AC_BACK || k == SDLK_ESCAPE || k == SDLK_BACKSPACE) menu = 0;
-    else if (k == SDLK_UP && menuFoco > 0) menuFoco--;
-    else if (k == SDLK_DOWN && menuFoco < (menuCand.id[0] ? 2 : 1)) menuFoco++;
+    else if (k == SDLK_UP && menuFoco > 0) menuFoco -= LU_MENU_PULA;
+    else if (k == SDLK_DOWN && menuFoco < (menuCand.id[0] ? 2 : NV_SEM_LEG2 ? 0 : 1)) menuFoco += LU_MENU_PULA;
     else if (ok) menuEscolher();
     return LEGUI_TRATADO;
   }
@@ -622,7 +631,7 @@ int legendasui_evento(const SDL_Event *e) {
     switch (l->tipo) {
       case LR_MAIS:
         mais = 1; alvo = 0; rolagemZerar(); focoChave[0] = 0; foco = 0;
-        montarLinhas(); focar(nLinhasV > 3 ? 3 : 0);
+        montarLinhas(); focar(nLinhasV > LU_PRIMEIRA ? LU_PRIMEIRA : 0);
         break;
       case LR_NENHUMA: escolher(l->slot, NULL); break;
       case LR_PAR: // already playing: keep the current pair without reloading
@@ -910,7 +919,7 @@ static void desenharLinha(const LuiLinha *l, int idx, int sel, float x, float y,
     // needs the width next to the < action > discs.)
     // In "Mais opções" the slot is the "Usar como" row at the top: no pill per
     // row, so the details (release name) get the width.
-    if (ativo) dir -= pilulaSlot(l->slot, dir, y + LU_LN_H * 0.5f, sel, aL) + 12.0f;
+    if (ativo && !NV_SEM_LEG2) dir -= pilulaSlot(l->slot, dir, y + LU_LN_H * 0.5f, sel, aL) + 12.0f;
   }
   // O chevron diz "tem mais atras deste OK" (o das Ajustes): a linha com acoes
   // (segure OK) e "Todas as legendas". Mesmo icone do resto do app.
@@ -1009,15 +1018,16 @@ static int menuTiraSecundaria(void) {
   return i >= 0 && !strcmp(cand[i].id, sec);
 }
 static const char *menuRot(int i) {
+  if (NV_SEM_LEG2 && !i) return i18n("Usar");   // nao ha outra para distinguir
   return i18n(i == 1 && menuTiraSecundaria() ? "Sem segunda legenda" : menuLin[i].rot);
 }
 static const char *menuIcone(int i) { return i == 1 && menuTiraSecundaria() ? "pl_eye-off" : menuLin[i].icone; }
 static GfxRect menuGeo(GfxRect c) {
   CtxLinha l[3];
   float ry = c.y + LU_PAD_Y + LU_TIT_H + 14.0f + (foco - rolagem) * (LU_LN_H + LU_LN_VAO);
-  float w = 0.0f, h = LU_MENU_PAD * 2.0f + 3 * ctx_menu_passo() - 4.0f, y;
-  for (int i = 0; i < 3; i++) { l[i].rot = menuRot(i); l[i].icone = menuIcone(i); }
-  w = ctx_menu_largura(l, 3);
+  float w = 0.0f, h = LU_MENU_PAD * 2.0f + LU_MENU_N * ctx_menu_passo() - 4.0f, y;
+  for (int k = 0; k < LU_MENU_N; k++) { int i = k * LU_MENU_PULA; l[k].rot = menuRot(i); l[k].icone = menuIcone(i); }
+  w = ctx_menu_largura(l, LU_MENU_N);
   y = ry + LU_LN_H + 6.0f;
   if (y + h > NV_VTELA_H - 24.0f) y = ry - 6.0f - h;
   return (GfxRect){ c.x + c.w - LU_PAD_X - 8.0f - w, y, w, h };
@@ -1030,8 +1040,9 @@ static void desenharMenu(GfxRect c, float a) {
   gfx_cor(m, 32.0f / m.h, .071f, .075f, .086f, a);   // as linhas de baixo nao aparecem por tras
   ctx_menu_ilha(m, 32.0f, a);
   if (menuT > 0.9f) ponteiro_camada();
-  for (int i = 0; i < 3; i++) {
-    GfxRect r = { m.x + LU_MENU_PAD, m.y + LU_MENU_PAD + i * ctx_menu_passo(), m.w - LU_MENU_PAD * 2.0f, 60.0f };
+  for (int k = 0; k < LU_MENU_N; k++) {
+    int i = k * LU_MENU_PULA;
+    GfxRect r = { m.x + LU_MENU_PAD, m.y + LU_MENU_PAD + k * ctx_menu_passo(), m.w - LU_MENU_PAD * 2.0f, 60.0f };
     int disponivel = i != 2 || menuCand.id[0];
     ctx_menu_linha(r, menuRot(i), menuIcone(i), menuFocoA[i], disponivel ? a : a * 0.35f, -1.0f);
     if (disponivel && menuT > 0.9f) ponteiro_alvo(r.x, r.y, r.w, r.h, ponteiroMenu, ponteiroMenuEscolher, i, 0);

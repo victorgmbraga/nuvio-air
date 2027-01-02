@@ -1,4 +1,5 @@
 #include "faixas.h"
+#include "semconta.h"   // NV_LEG_BRILHO
 #include "legfontes.h"
 #include "ponteiro.h"
 #include "rolagemtoque.h"
@@ -588,7 +589,7 @@ static int nLinhas(int col) {
 // linha restaura o conjunto inteiro sem exigir dezenas de toques no controle.
 enum { EST_FONTE = 1, EST_COR = 2, EST_RESTAURAR = 9, EST_COR_BORDA = 10 };
 static const char *const EST_ROT[FX_N_ESTILO] = {
-  "Tamanho", "Fonte OpenSubtitles", "Cor", "Opacidade", "Fundo", "Posição", "Borda", "Atraso",
+  "Tamanho", "Fonte OpenSubtitles", "Cor", NV_LEG_BRILHO ? "Brilho" : "Opacidade", "Fundo", "Posição", "Borda", "Atraso",
   "Negrito", "Restaurar padrão", "Cor da borda"
 };
 static const char *const EST_FUNDO[5] = { "Nenhum", "Escuro 25%", "Escuro 50%",

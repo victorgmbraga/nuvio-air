@@ -92,7 +92,7 @@ static void ajcHome(const AjcHome *o) {
   const float k = 1.0f;
 #define HX(v) (v)
 #define HY(v) (v)
-  float railW = 46 * o->rail, cx = 24 + railW, fy;
+  float railW = NV_SO_NO_TOPO ? 0 : 46 * o->rail, cx = 24 + railW, fy;
   int i;
   float pw = 58 + 42 * o->paisagem, ph = 86 - 30 * o->paisagem, gap = 12;
   float foco = o->focoAnda >= 0 ? o->focoAnda : -1;
@@ -124,8 +124,15 @@ static void ajcHome(const AjcHome *o) {
     }
     fy = 204 - 180 * (1 - o->hero);
   }
-  // barra lateral
-  if (o->rail > 0.01f) {
+  // o menu: a barra do alto (semconta.h) ou a lateral
+  if (NV_SO_NO_TOPO && o->rail > 0.01f) {
+    ajc_painel(HX(200), HY(8), 240 * k, 24 * k, 12 * k, 0.9f * o->rail);
+    for (i = 0; i < 5; i++) {
+      if (!i) ajc_acento_ret(HX(206), HY(12), 40 * k, 16 * k, 8 * k, o->rail);
+      else ajc_ret(HX(212 + i * 46), HY(17), 28 * k, 6 * k, 3 * k, 1, 1, 1, 0.4f * o->rail);
+    }
+    if (o->marca == AJC_M_RAIL) ajc_foco(HX(200), HY(8), 240 * k, 24 * k, 12 * k, ajc_onda(2.4f) * 0.7f + 0.3f);
+  } else if (o->rail > 0.01f) {
     if (o->railVidro > 0.5f) ajc_vidro(HX(12), HY(16), 46 * k, 328 * k, 16 * k, o->rail);
     else ajc_painel(HX(12), HY(16), 46 * k, 328 * k, 16 * k, 0.9f * o->rail);
     for (i = 0; i < 6; i++) {
@@ -1003,7 +1010,8 @@ static void ajcCenaLegenda(int op) {
   ajc_video(0, 0, 640, 360, 0, 1);
   ajc_veu(0, 200, 640, 160, 0, 0.4f);
   // a principal
-  ajc_legenda(320, 330, 1.0f, 0.45f, 1, 1, 1, 0, segunda ? 0.7f : 1);
+  { float b = NV_LEG_BRILHO && op == AJ_LEG1_OPACIDADE ? 1.0f - 0.25f * ajcValor(op) : 1.0f;   // a letra da previa escurece junto
+    ajc_legenda(320, 330, 1.0f, 0.45f, b, b, b, 0, segunda ? 0.7f : 1); }
   if (segunda) {
     float yb = 52 + (300 - 18 * 2 - 52) * junto + 24 * tam;
     if (op == AJ_LEG2_TAMANHO) tam *= 0.85f + 0.15f * ajc_onda(2.5f);

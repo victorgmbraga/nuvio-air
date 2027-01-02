@@ -1,4 +1,5 @@
 #include "linguas.h"
+#include "semconta.h"   // NV_SEM_LEG2
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -303,6 +304,7 @@ const char *ling_legenda(void)  { return emVigor(localLeg, contaLeg); }
 // comportamento de antes: a da conta, a nao ser que a PRINCIPAL tenha sido
 // escolhida nesta TV (ai a conta nao manda em nenhuma das duas).
 const char *ling_legenda2(void) {
+  if (NV_SEM_LEG2) return "";
   if (localLeg2[0]) return emVigor(localLeg2, contaLeg2);
   return localLeg[0] ? "" : contaLeg2;
 }

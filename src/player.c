@@ -1409,7 +1409,7 @@ static void prefsLer(void) {
   while (fscanf(f, "%63s %d", chave, &v) == 2) {
     // Valor de outra versao (ou arquivo editado a mao) cai no padrao em vez de
     // indexar fora do vetor de rotulos.
-    if (!strcmp(chave, "aspecto") && v >= 0 && v < PLR_ASP_N) aspecto = v;
+    if (!strcmp(chave, "aspecto") && v >= 0 && v < PLR_ASP_N) aspecto = NV_SEM_PROPORCAO ? PLR_ASP_ORIGINAL : v;
     else if (!strcmp(chave, "leg_tamanho")) {
       /* Migra o arquivo antigo 0..4 sem perder a preferencia do aparelho. */
       static const int antigo[5]={60,80,120,160,200};
@@ -1814,7 +1814,7 @@ static void playerTelaAtualizar(void) {
 #endif
 
 void player_aspecto_definir(int modo) {
-  if (modo < 0 || modo >= PLR_ASP_N) modo = PLR_ASP_ORIGINAL;
+  if (NV_SEM_PROPORCAO || modo < 0 || modo >= PLR_ASP_N) modo = PLR_ASP_ORIGINAL;
   aspecto = modo;
   prefsGravar();
 #ifdef NV_ANDROID
@@ -1858,6 +1858,7 @@ void player_toast_ex(const char *texto, unsigned ms, const char *icone, int amba
 void player_toast(const char *texto, unsigned ms) { player_toast_ex(texto, ms, NULL, 0); }
 
 void player_aspecto_ciclar(void) {
+  if (NV_SEM_PROPORCAO) return;
   durFonteAcaoAte = 0;
   int m = aspecto, i;
   // No maximo uma volta: se nada mais estiver disponivel, fica onde esta em vez
@@ -3427,7 +3428,7 @@ static int transporteAcoes(PlrAcao a[PLR_NBTNS]) {
       player_recarregar_contexto() != 0 && video_duracao() > 0.5};
   a[n++] = (PlrAcao){PLR_CC, 1};
   a[n++] = (PlrAcao){PLR_AUDIO, 1};
-  a[n++] = (PlrAcao){PLR_ASPECTO, 1};
+  if (!NV_SEM_PROPORCAO) a[n++] = (PlrAcao){PLR_ASPECTO, 1};
   a[n++] = (PlrAcao){PLR_FONTES, 1};
   if (temUltimoBotao()) a[n++] = (PlrAcao){PLR_EPISODIOS, 1};
   if (serie) a[n++] = (PlrAcao){PLR_NESTE, 1};
@@ -3922,7 +3923,7 @@ static int avBotoes(int *ids) {
   ids[n++] = AV_B_RECARREGAR;
   ids[n++] = AV_B_FONTE;
   ids[n++] = AV_B_ULTIMO;
-  ids[n++] = AV_B_ASPECTO;   // no fim, como no mockup do Glass UI
+  if (!NV_SEM_PROPORCAO) ids[n++] = AV_B_ASPECTO;   // no fim, como no mockup do Glass UI
   return n;
 }
 
@@ -5601,12 +5602,22 @@ static float baseLegendaPrincipal(void) {
 
 static void desenharLegendaPrincipal(float *topoPilha);
 static void desenharLegendaExternaCorpo(void);
-/* A legenda e conteudo do filme, nao interface: o brilho do player nao a toca. */
+// Os quatro niveis da folha (100, 75, 50 e 25%): quanto da letra sobra.
+static float legendaNivel(void) {
+  int o = legEstilo.opacidade;
+  return o == 3 ? .25f : o == 2 ? .5f : o == 1 ? .75f : 1.f;
+}
+static float legendaAlfa(void) { return NV_LEG_BRILHO ? 1.f : legendaNivel(); }
+/* A legenda e conteudo do filme, nao interface: o brilho do player nao a toca.
+ * O BRILHO DELA (NV_LEG_BRILHO) entra pelo fator do HDR: no shader de texto ele
+ * multiplica a cor que sai da textura, e por isso vale igual para SRT, ASS e
+ * legenda em imagem. O fundo preto nao muda. */
 static void desenharLegendaExterna(void) {
-  const float osd = gfx_osd_mult;
+  const float osd = gfx_osd_mult, hdr = gfx_hdr_ui;
   gfx_osd_mult = 1.0f;
+  if (NV_LEG_BRILHO) gfx_hdr_ui *= legendaNivel();
   desenharLegendaExternaCorpo();
-  gfx_osd_mult = osd;
+  gfx_osd_mult = osd; gfx_hdr_ui = hdr;
 }
 static void desenharLegendaExternaCorpo(void) {
   /* F04: SECOND SUBTITLE (legendasui.h). Before every primary early return
@@ -5643,8 +5654,7 @@ static void desenharLegendaPrincipal(float *topoPilha){
   // Gate collector output, preserving native callback rendering below.
   int overlay = faixas_legenda_overlay();
   PlrRect bitmapArea = areaVideoLegenda();
-  float bitmapAlpha = (legEstilo.opacidade==3?.25f:legEstilo.opacidade==2?.5f:
-                      legEstilo.opacidade==1?.75f:1.f) * entrada;
+  float bitmapAlpha = legendaAlfa() * entrada;
   if (overlay && video_dts_legenda_desenhar(posLegenda(), legEstilo.atrasoMs,
         bitmapArea.x, bitmapArea.y, bitmapArea.w, bitmapArea.h, bitmapAlpha)) {
     imgsub_gl_limpar();
@@ -5697,8 +5707,7 @@ static void desenharLegendaPrincipal(float *topoPilha){
        * still follows the video rectangle and the author's styling. */
       if (assrender_texto_simples()) area = (PlrRect){0, 0, NV_TELA_W, NV_TELA_H};
     }
-    float alpha = (legEstilo.opacidade==3?.25f:legEstilo.opacidade==2?.5f:
-                   legEstilo.opacidade==1?.75f:1.f) * entrada;
+    float alpha = legendaAlfa() * entrada;
     assrender_pixels_por_unidade(gfx_px_por_unidade());
     assrender_definir_layout(area.x, area.y, area.w, area.h,
                              assrender_texto_simples() ? 1920 : video_largura(),
@@ -5733,7 +5742,7 @@ static void desenharLegendaPrincipal(float *topoPilha){
   if (n <= 0) return;
   int pct=legEstilo.tamanho;if(pct<TXT_LEG_PCT_MIN)pct=TXT_LEG_PCT_MIN;if(pct>TXT_LEG_PCT_MAX)pct=TXT_LEG_PCT_MAX;pct=(pct/10)*10;
   TxtEstilo est=(TxtEstilo)(TXT_LEG_50+(pct-50)/10);corLegenda(legEstilo.cor,&r,&g,&b);
-  float alpha=(legEstilo.opacidade==3?.25f:legEstilo.opacidade==2?.5f:legEstilo.opacidade==1?.75f:1.f)*entrada;
+  float alpha = legendaAlfa() * entrada;
   // A pilha "normal" (sem \pos e sem \an, ou \an 2): empilha de baixo para
   // cima a partir da base da folha, como o SRT sempre fez.
   // Com a barra de estilo no topo a base e a da reproducao sem controles: a

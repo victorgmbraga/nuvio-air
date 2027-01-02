@@ -114,6 +114,12 @@ static void ajTextoVivo(const char *s, float px, int forte, float x, float y, in
 // automatico do layout. Desenha com cantos 16 (12 nas pequenas).
 typedef struct { int lay, art, relogio, land, rail; float alfa; int semHero; } AjMini;
 static const int AJ_POS[14] = { 13, 12, 15, 2, 21, 9, 33, 36, 3, 29, 5, 10, 16, 20 };
+// O menu na barra do alto (NV_SO_NO_TOPO, semconta.h): a trilha no centro, com o item da vez.
+static void ajMiniTopo(float ox, float oy, float s, float a) {
+  gfx_cor((GfxRect){ ox + 610 * s, oy + 32 * s, 700 * s, 60 * s }, 0.5f, 0.071f, 0.075f, 0.09f, 0.95f * a);
+  gfx_cor((GfxRect){ ox + 616 * s, oy + 38 * s, 132 * s, 48 * s }, 0.5f, 1, 1, 1, 0.16f * a);
+  for (int i = 0; i < 5; i++) gfx_cor((GfxRect){ ox + (644 + i * 132) * s, oy + 56 * s, 76 * s, 12 * s }, 0.5f, 0.953f, 0.949f, 0.937f, (i ? 0.45f : 0.9f) * a);
+}
 static void ajMiniHome(AjMini o, float ox, float oy, float W) {
   float s = W / 1920.0f, H = W * 9.0f / 16.0f, rr = W > 300.0f ? 16.0f : 12.0f;
   float a = o.alfa > 0 ? o.alfa : 1.0f;
@@ -131,7 +137,8 @@ static void ajMiniHome(AjMini o, float ox, float oy, float W) {
     ajImg(ajArte(AJA_FUNDO, o.art), MR(0, 0, 1920, 600), rr, a);
     gfx_rect(MR(0, 300, 1920, 302), 0, GFX_VEU_BAIXO, 0, 0, 0, 0, 0.071f, 0.075f, 0.09f, a);
     gfx_rect(MR(0, 0, 1100, 600), 0, GFX_VEU, 0, 0, 0, 0, 0, 0, 0, 0.9f * a);
-    if (o.rail) {
+    if (NV_SO_NO_TOPO) ajMiniTopo(ox, oy, s, a);
+    else if (o.rail) {
       gfx_cor(MR(48, 150, 96, 520), 24.0f / 520.0f, 0.071f, 0.075f, 0.09f, 0.95f * a); // vidro-ok: Ajustes preview mock
       for (i = 0; i < 5; i++) gfx_rect(MR(48 + 33, 190 + i * 60, 30, 30), 0, GFX_ANEL, 0, 4.0f / 30.0f, 0, 9.0f / 30.0f, 0.953f, 0.949f, 0.937f, 0.55f * a);
     }
@@ -169,7 +176,8 @@ static void ajMiniHome(AjMini o, float ox, float oy, float W) {
   } else {
     ajImg(ajArte(AJA_FUNDO, o.art), quad, rr, a);
     gfx_rect(quad, 0, GFX_VEU, 0, 0, 0, rr / H, 0, 0, 0, a);
-    if (o.rail) {
+    if (NV_SO_NO_TOPO) ajMiniTopo(ox, oy, s, a);
+    else if (o.rail) {
       if (ajVid()) gfx_cor(MR(48, 150, 88, 560), 0.5f * 88.0f / 560.0f, 0.055f, 0.059f, 0.071f, 0.82f * a); // vidro-ok: Ajustes preview mock
       else gfx_cor(MR(48, 150, 88, 560), 0.5f * 88.0f / 560.0f, 0.082f, 0.086f, 0.102f, a); // vidro-ok: Ajustes preview mock
       for (i = 0; i < 6; i++) gfx_rect(MR(48 + 29, 190 + i * 60, 30, 30), 0, GFX_ANEL, 0, 4.0f / 30.0f, 0, 9.0f / 30.0f, 0.953f, 0.949f, 0.937f, 0.55f * a);
