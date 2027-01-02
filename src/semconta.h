@@ -102,6 +102,8 @@
 //                  de fontes e conferida de uma vez, com a pagina do titulo aberta. Um torrent fora
 //                  do TorBox custava 0,9 s cada, e o mylist logo apos criar as vezes dava 404 e o
 //                  app desistia da fonte (Home Alone: recomecou com outra, 4 s perdidos).
+//   NV_TB_TROCA    link do TorBox num servidor lento: pede o mesmo arquivo por outro (debrid.c). 1 em
+//                  cada 4 arquivos caia num que entrega 60 Mbps, e nao 300.
 //   NV_MKV_ANTES   o cabecalho do arquivo e lido ANTES de o player abrir, e nao depois: era assim
 //                  que o episodio com legenda ASS abria duas vezes (video_tpk.c, 5 a 9 s).
 //   NV_CDN_LIVRE   nenhum servidor do TorBox e conferido antes de abrir (cdnlink.c). A conferencia
@@ -120,6 +122,7 @@
 //                  descoberta.c) e retomar um episodio nao espera por ele (app.c). Era um depois do
 //                  outro: 5 s de pagina vazia e, passando disso, o titulo em ingles por seis horas.
 #define NV_TB_RAPIDO      NV_LOCAL
+#define NV_TB_TROCA       NV_LOCAL
 #define NV_MKV_ANTES      NV_LOCAL
 #define NV_CDN_LIVRE      NV_LOCAL
 #define NV_PROXIMO_PRONTO NV_LOCAL

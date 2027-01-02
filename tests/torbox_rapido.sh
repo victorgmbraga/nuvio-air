@@ -14,5 +14,5 @@ cc ${flags[@]+"${flags[@]}"} -DNV_SEM_CONTA -Dtime=debrid_test_time -pthread -O1
   src/debrid.c src/js.c src/redeurl.c tests/torbox_rapido.c -o "$d/teste"
 "$d/teste" > "$d/saida.txt"
 if grep -q 'SEGREDO' "$d/saida.txt"; then echo "FALHOU: a chave foi para o log"; exit 1; fi
-if grep -q 'nexus-1.cdn/dl' "$d/saida.txt"; then echo "FALHOU: o link foi para o log"; exit 1; fi
+if grep -q '/dl/' "$d/saida.txt"; then echo "FALHOU: o link foi para o log"; exit 1; fi
 echo "ok  nem a chave nem o link no log"

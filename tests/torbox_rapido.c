@@ -5,6 +5,7 @@
 //   - o mylist que ainda nao conhece o item (404) e "ainda nao", e nao "fonte ruim";
 //   - lista inteira conferida de uma vez; o que esta fora nao gasta pedido nenhum;
 //   - resposta estranha no lote nao marca nada como fora;
+//   - link num servidor lento (NV_TB_TROCA): o mesmo arquivo por outro, sem nunca perder o que ja se tinha;
 //   - conta premium com vencimento no futuro nao e perguntada de novo a cada 5 min.
 #include "../src/debrid.h"
 #include <assert.h>
@@ -40,7 +41,18 @@ static void esperarArquivos(void) {      // os fios soltos do caso anterior
   }
   usleep(2000);
 }
+// NV_TB_TROCA: o servidor de cada requestdl. [0] sem user_ip, [1] Uruguai, [2] Chile; NULL = erro 500.
+static const char *serv[3]; static int servDemora[3], comServ, nTroca, nTrocaFim, quer;
+static void esperarTroca(void) {         // o segundo pedido pode sair depois da resposta do primeiro
+  for (int i = 0; i < 1000; i++) {
+    pthread_mutex_lock(&trava); int fim = nTrocaFim == quer && nTroca == quer; pthread_mutex_unlock(&trava);
+    if (fim) break;
+    usleep(5000);
+  }
+  usleep(2000);
+}
 static void zerar(void) {
+  esperarTroca(); nTroca = nTrocaFim = comServ = quer = 0;
   esperarArquivos();
   nArquivos = nArquivosFim = 0;
   nLote = nCriar = nLista = nLink = nConta = maiorLote = 0;
@@ -100,6 +112,21 @@ char *rede_baixar_st(const char *url, int s, const char *const *cab, int *st) {
                           "\"hash\":\"" H1 "\"," ARQUIVOS "}]}");
     pthread_mutex_lock(&trava); nArquivosFim++; pthread_mutex_unlock(&trava);
     return r;
+  }
+  if (comServ && strstr(url, "/requestdl?")) {
+    const char *ip = strstr(url, "&user_ip=");
+    int q = !ip ? 0 : !strcmp(ip, "&user_ip=164.73.1.1") ? 1 : !strcmp(ip, "&user_ip=200.7.7.3") ? 2 : -1;
+    char b[300];
+    assert(q >= 0 && strstr(url, "token=" K_TB) && strstr(url, "_id=77&file_id=") && strstr(url, "&redirect=false"));
+    pthread_mutex_lock(&trava);
+    if (q) nTroca++; else nLink++;
+    const char *h = serv[q]; int d = servDemora[q];
+    pthread_mutex_unlock(&trava);
+    if (d) usleep((useconds_t)d * 1000);
+    if (h) snprintf(b, sizeof b, "{\"success\":true,\"data\":\"https://%s/dl/arquivo?token=LINKSEGREDO\"}", h);
+    else { *st = 500; snprintf(b, sizeof b, "{\"success\":false,\"error\":\"UNKNOWN_ERROR\",\"data\":null}"); }
+    if (q) { pthread_mutex_lock(&trava); nTrocaFim++; pthread_mutex_unlock(&trava); }
+    return strdup(b);
   }
   if (demoraLote && strstr(url, "torrents/checkcached")) usleep((useconds_t)demoraLote * 1000);
   pthread_mutex_lock(&trava);
@@ -314,12 +341,66 @@ static void conta(void) {
   OK("conta vencida: reconhecida no vencimento, e a renovacao em 5 min");
 }
 
+// O link que saiu, so o servidor; `ms` = quanto levou.
+static int fuso3;
+static void fuso(const char *tz) { setenv("TZ", tz, 1); tzset(); fuso3 = tz[0] == '<'; }
+static const char *servidorDe(const char *a, const char *uy, const char *cl, int dUy, int dCl, long *ms) {
+  static char h[200];
+  char url[512]; int f; long t;
+  zerar(); comServ = 1; serv[0] = a; serv[1] = uy; serv[2] = cl; servDemora[1] = dUy; servDemora[2] = dCl;
+  t = agoraMs();
+  assert(debrid_resolver_cache(H1, -1, url, sizeof url, &f) && !f);
+  if (ms) *ms = agoraMs() - t;
+  quer = fuso3 && strstr(a, ".tb-cdn.") && !strstr(a, ".latm.") ? 2 : 0;
+  esperarTroca();
+  assert(nTroca == quer);
+  assert(!strncmp(url, "https://", 8) && strstr(url, "/dl/arquivo?token=LINKSEGREDO"));
+  snprintf(h, sizeof h, "%.*s", (int)strcspn(url + 8, "/"), url + 8);
+  return h;
+}
+static void troca(void) {
+#define ERTH "nexus.erth.tb-cdn.earth"
+#define SP1  "nexus-082.latm.tb-cdn.cx"
+#define SP2  "nexus-268.latm.tb-cdn.cx"
+#define STORE "store-022.weur.tb-cdn.st"
+  char url[512], sv[32]; int pct; long ms;
+  fuso("<-03>3");
+  assert(!strcmp(servidorDe(SP1, SP2, SP2, 0, 0, NULL), SP1) && nLink == 1);
+  assert(!strcmp(servidorDe("nexus-1.cdn", SP2, SP2, 0, 0, NULL), "nexus-1.cdn"));
+  OK("troca: servidor de Sao Paulo, ou que nao e do TorBox, fica: nenhum pedido a mais");
+  assert(!strcmp(servidorDe(ERTH, SP1, ERTH, 0, 0, NULL), SP1) && nLink == 1);
+  assert(!strcmp(servidorDe(ERTH, ERTH, SP2, 0, 0, NULL), SP2));
+  assert(!strcmp(servidorDe(STORE, NULL, SP2, 0, 0, NULL), SP2));
+  assert(!strcmp(servidorDe("nexus-338.wnam.tb-cdn.io", SP1, NULL, 0, 0, NULL), SP1));
+  assert(!strcmp(servidorDe(ERTH, SP1, SP2, 900, 0, &ms), SP2) && ms < 500);
+  OK("troca: servidor de longe sai pelo de Sao Paulo, e vale a primeira resposta boa");
+  assert(!strcmp(servidorDe(ERTH, ERTH, STORE, 0, 0, &ms), ERTH) && ms < 500);
+  assert(!strcmp(servidorDe(ERTH, NULL, NULL, 0, 0, &ms), ERTH) && ms < 500);
+  assert(!strcmp(servidorDe(ERTH, "nexus-9.latm.outro.example", "nexus-x.latm.tb-cdn.cx", 0, 0, NULL), ERTH));
+  OK("troca: sem outro melhor fica o link que ja se tinha, sem esperar");
+  assert(!strcmp(servidorDe(ERTH, SP1, ERTH, 1500, 0, NULL), SP1));
+  assert(!strcmp(servidorDe(ERTH, SP1, ERTH, 3300, 0, &ms), ERTH) && ms >= 2450 && ms < 3000);
+  OK("troca: resposta lenta ainda serve; a que nao vem custa no maximo 2,5 s");
+  fuso("UTC0");
+  assert(!strcmp(servidorDe(ERTH, SP1, SP2, 0, 0, NULL), ERTH));
+  fuso("<-03>3");
+  OK("troca: fora do fuso de Brasilia nao mexe");
+  zerar(); comServ = 1; quer = 2; serv[0] = ERTH; serv[1] = SP1; serv[2] = NULL; servDemora[1] = servDemora[2] = 0;
+  assert(debrid_tb_link(0, 77, 1, url, sizeof url) && strstr(url, "//" SP1 "/"));
+  zerar(); comServ = 1; quer = 2; agoraFalso += 601;
+  assert(debrid_tb_link(1, 77, 1, url, sizeof url) && strstr(url, "//" SP1 "/"));
+  zerar(); comServ = 1; quer = 2;
+  assert(debrid_resolver_escolhido(H1, -1, url, sizeof url, sv, sizeof sv, &pct) == 1 && strstr(url, "//" SP1 "/"));
+  OK("troca: vale tambem para a lista de arquivos e para a fonte escolhida a mao");
+  zerar();
+}
+
 int main(void) {
   hashes();
   debrid_definir_chave("torbox", K_TB);
   contaPronta();
-  direto(); semLista(); fora(); lote(); loteEstranho(); loteNoAr(); manual(); conta();
-  esperarArquivos();
+  direto(); semLista(); troca(); fora(); lote(); loteEstranho(); loteNoAr(); manual(); conta();
+  esperarArquivos(); esperarTroca();
   // Nada do que foi impresso leva a chave: o .sh confere a saida.
   return 0;
 }

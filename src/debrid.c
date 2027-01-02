@@ -1076,6 +1076,114 @@ static int tbArquivosEscolher(TbArquivos *a, int fileIdx, int ms, int *veio) {
   return fid;
 }
 
+#if NV_TB_TROCA
+// ---- servidor lento: o mesmo arquivo por outro
+//
+// O TorBox escolhe o servidor pelo PAIS de quem pede e pelo arquivo: pedir de novo devolve sempre o
+// mesmo (40 de 40, 02/01/2027). Do Brasil, 13 de 48 arquivos caiam fora das maquinas de Sao Paulo
+// (nexus-N.latm), quase todos no nexus.erth. MEDIDO no mesmo arquivo: 0,4 a 1,5 s ate o primeiro
+// byte e ~60 Mbps nele; 0,2 s e ~300 Mbps nas de Sao Paulo. O Cliff Booth levou 14 s para abrir.
+//
+// O `user_ip` do requestdl diz de onde escolher. Com um endereco do Uruguai e um do Chile, 12 dos 13
+// sairam de Sao Paulo. Os dois pedidos vao juntos e so quando o link veio de longe; sem resposta
+// melhor, fica o link que ja se tinha. So no fuso de Brasilia: noutro lugar Sao Paulo e que e longe.
+//
+// A resposta vem em ~0,35 s; uma vez em nove passou de 1,2 s. Esperar compensa: do link ate a imagem,
+// o Cliff Booth levou 8,2 a 12,9 s no servidor lento e 3,7 a 6,7 no outro (na TV, mesma hora).
+#define TB_TROCA_MS 2500
+typedef struct TbTroca TbTroca;
+typedef struct { TbTroca *t; char pedido[1300]; } TbTrocaPedido;
+struct TbTroca {
+  pthread_mutex_t trava;
+  pthread_cond_t mudou;
+  int refs, faltam;
+  char *url;                                 // o primeiro link de um servidor de perto
+  TbTrocaPedido p[2];
+};
+static const char *tbServidor(const char *url, char *b, size_t n) {
+  const char *p = strstr(url, "://");
+  p = p ? p + 3 : url;
+  snprintf(b, n, "%.*s", (int)strcspn(p, "/:?#"), p);
+  return b;
+}
+static int tbServidorPerto(const char *h) {
+  return !strncmp(h, "nexus-", 6) && isdigit((unsigned char)h[6]) && strstr(h, ".latm.tb-cdn.") != NULL;
+}
+static int tbFusoDeBrasilia(void) {
+  time_t t = time(NULL);
+  struct tm l;
+  return localtime_r(&t, &l) && l.tm_gmtoff == -3 * 3600;
+}
+static void tbTrocaSoltar(TbTroca *t) {
+  int resta;
+  pthread_mutex_lock(&t->trava);
+  resta = --t->refs;
+  pthread_mutex_unlock(&t->trava);
+  if (resta) return;
+  pthread_cond_destroy(&t->mudou);
+  pthread_mutex_destroy(&t->trava);
+  free(t->url);
+  free(t);
+}
+static void *tbTrocaFio(void *u) {
+  TbTrocaPedido *p = u;
+  TbTroca *t = p->t;
+  const char *cab[1] = { NULL };
+  char url[4096], h[128];
+  int st = 0;
+  char *r = rede_baixar_st(p->pedido, 5, cab, &st);
+  int serve = ok2xx(r, st) && js_texto_raiz(r, "data", url, sizeof url) && !strncmp(url, "https://", 8) &&
+              tbServidorPerto(tbServidor(url, h, sizeof h));
+  free(r);
+  pthread_mutex_lock(&t->trava);
+  if (serve && !t->url) t->url = strdup(url);
+  t->faltam--;
+  pthread_cond_broadcast(&t->mudou);
+  pthread_mutex_unlock(&t->trava);
+  tbTrocaSoltar(t);
+  return NULL;
+}
+// `pedido` e o requestdl que deu `url`. Leva a chave: nem ele nem o link vao para o log.
+static void tbTrocarServidor(const char *pedido, char *url, unsigned n) {
+  static const char *const perto[2] = { "164.73.1.1", "200.7.7.3" };     // Uruguai e Chile
+  char de[128], para[128] = "";
+  struct timespec ate, t0, t1;
+  TbTroca *t;
+  tbServidor(url, de, sizeof de);
+  if (!strstr(de, ".tb-cdn.") || tbServidorPerto(de) || !tbFusoDeBrasilia()) return;
+  if (!(t = calloc(1, sizeof *t))) return;
+  pthread_mutex_init(&t->trava, NULL);
+  pthread_cond_init(&t->mudou, NULL);
+  t->refs = 3; t->faltam = 2;
+  clock_gettime(CLOCK_MONOTONIC, &t0);
+  clock_gettime(CLOCK_REALTIME, &ate);
+  ate.tv_sec += TB_TROCA_MS / 1000;
+  ate.tv_nsec += (long)(TB_TROCA_MS % 1000) * 1000000L;
+  if (ate.tv_nsec >= 1000000000L) { ate.tv_sec++; ate.tv_nsec -= 1000000000L; }
+  for (int i = 0; i < 2; i++) {
+    t->p[i].t = t;
+    snprintf(t->p[i].pedido, sizeof t->p[i].pedido, "%s&user_ip=%s", pedido, perto[i]);
+    if (fioSolto(tbTrocaFio, &t->p[i])) continue;
+    pthread_mutex_lock(&t->trava);
+    t->refs--; t->faltam--;
+    pthread_mutex_unlock(&t->trava);
+  }
+  pthread_mutex_lock(&t->trava);
+  while (!t->url && t->faltam > 0 && pthread_cond_timedwait(&t->mudou, &t->trava, &ate) == 0) {}
+  if (t->url && strlen(t->url) < n) {
+    snprintf(url, n, "%s", t->url);
+    tbServidor(url, para, sizeof para);
+  }
+  pthread_mutex_unlock(&t->trava);
+  tbTrocaSoltar(t);
+  clock_gettime(CLOCK_MONOTONIC, &t1);
+  printf("[debrid] TorBox: %s e lento daqui; %s%s (%ld ms)\n", de, para[0] ? "trocado por " : "sem outro melhor",
+         para, (long)(t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000);
+}
+#else
+static void tbTrocarServidor(const char *pedido, char *url, unsigned n) { (void)pedido; (void)url; (void)n; }
+#endif
+
 // ---- o automatico em duas etapas
 //
 // Eram quatro perguntas em fila (checkcached, createtorrent, mylist, requestdl), mais a da conta:
@@ -1146,13 +1254,14 @@ static int resolverTBRapido(const char *infoHash, int fileIdx, char *url, unsign
              chaveDoFio(STB), tid, fid);
     st = 0;
     r = contextoVale() ? rede_baixar_st(u, 15, cab, &st) : NULL;
-    if (ok2xx(r, st) && js_texto_raiz(r, "data", url, n)) { free(r); return 1; }
+    if (ok2xx(r, st) && js_texto_raiz(r, "data", url, n)) { free(r); tbTrocarServidor(u, url, n); return 1; }
     v = falha(STB, "requestdl", st, r); free(r);
     if (v || tent >= (st == 404 ? 3 : st >= 500 ? 1 : 0) || !contextoVale()) return v;
     esperarMs(espera[tent]);
   }
 }
 #else
+static void tbTrocarServidor(const char *pedido, char *url, unsigned n) { (void)pedido; (void)url; (void)n; }
 int  debrid_tb_conferir_lote(const char *const *hashes, int n) { (void)hashes; (void)n; return 0; }
 void debrid_tb_conferir_esperar(int ms) { (void)ms; }
 void debrid_adiantar_conta(void) {}
@@ -1266,12 +1375,13 @@ criar:
     cab[0] = NULL;
     snprintf(u, sizeof u, TB "/torrents/requestdl?token=%s&torrent_id=%d&file_id=%d&redirect=false",
              chaveDoFio(STB), tid, fid);
-    r = contextoVale() ? rede_baixar_st(u, 15, cab, &st) : NULL; }
-  if (!ok2xx(r, st) || !js_texto_raiz(r, "data", url, n)) {
-    // "requestdl" e nao a URL: a URL leva o token (ver acima)
-    int v = falha(STB, "requestdl", st, r); free(r); return v;
-  }
-  free(r);
+    r = contextoVale() ? rede_baixar_st(u, 15, cab, &st) : NULL;
+    if (!ok2xx(r, st) || !js_texto_raiz(r, "data", url, n)) {
+      // "requestdl" e nao a URL: a URL leva o token (ver acima)
+      int v = falha(STB, "requestdl", st, r); free(r); return v;
+    }
+    free(r);
+    tbTrocarServidor(u, url, n); }
   return 1;
 }
 
@@ -1882,6 +1992,7 @@ int debrid_tb_link(int usenet, int id, int arquivo, char *url, unsigned n) {
     if (url && n) url[0] = 0;
   }
   free(r);
+  if (ok) tbTrocarServidor(u, url, n);
   return ok;
 }
 
