@@ -14,6 +14,12 @@
 #include "ajustes.h"
 #include "semconta.h"
 #include "esmaecer.h"
+#if NV_EFEITO_DISCO
+#include "efeitodisco.h"
+#ifdef NV_TPK
+#include "tpk_egl.h"
+#endif
+#endif
 
 #if NV_REPOUSO
 // A IMPRESSAO DIGITAL DO QUADRO (repouso.h): programa, uniforms, texturas, tesoura,
@@ -2054,6 +2060,9 @@ static int progMontarComVs(int m, GLuint vs, int proprioVs, const char *extraDef
   glAttachShader(p, vs);
   glAttachShader(p, fs);
   glBindAttribLocation(p, 0, "aPos");
+#if NV_EFEITO_DISCO
+  efeitodisco_antes_do_link(p);
+#endif
   glLinkProgram(p);
   glDeleteShader(fs);
   if (proprioVs) glDeleteShader(vs);
@@ -2064,6 +2073,9 @@ static int progMontarComVs(int m, GLuint vs, int proprioVs, const char *extraDef
     glDeleteProgram(p);
     return 0;
   }
+#if NV_EFEITO_DISCO
+  if (!extraDef) efeitodisco_guardar(p, m, efeitodisco_chave(progVs(m), fonte));
+#endif
   progLigar(m, p);
   return 1;
 }
@@ -2133,7 +2145,37 @@ static void progLigar(int m, GLuint p) {
   if (progs[m].texB >= 0) glUniform1i(progs[m].texB, 2);
   if (progs[m].vid[VID_RUIDO] >= 0) glUniform1i(progs[m].vid[VID_RUIDO], 3);
 }
+#if NV_EFEITO_DISCO
+static char discoArq[700];
+static int discoConfia, progDoDisco;   // progDoDisco: o ultimo progMontar1 nao compilou nada
+static Uint32 progNovoEm;              // desde quando ha um compilado que nao esta no arquivo; 0 = nenhum
+void gfx_efeitos_disco(const char *arquivo, int confia) {
+  snprintf(discoArq, sizeof discoArq, "%s", arquivo ? arquivo : "");
+  discoConfia = confia;
+}
+void gfx_efeitos_parcial(void) {
+  if (!progNovoEm || (Sint32)(SDL_GetTicks() - progNovoEm) < 5000) return;
+  progNovoEm = 0;
+  efeitodisco_gravar();
+}
+static void *discoAchar(const char *nome) {
+#ifdef NV_TPK
+  return tpkEgl.GetProcAddress ? tpkEgl.GetProcAddress(nome) : NULL;
+#else
+  return SDL_GL_GetProcAddress(nome);
+#endif
+}
+#endif
 static int progMontar1(int m) {
+#if NV_EFEITO_DISCO
+  progDoDisco = 0;
+  if (m != GFX_VIDRO) {
+    char fonte[PROG_FONTE];
+    GLuint p;
+    progFonte(m, NULL, fonte);
+    if ((p = efeitodisco_abrir(m, efeitodisco_chave(progVs(m), fonte))) != 0) { progLigar(m, p); progDoDisco = 1; return 1; }
+  }
+#endif
   if (m == GFX_VIDRO && gfxMaxVertTexUnits > 0) {
     GLuint vsVid = compila(GL_VERTEX_SHADER, VS_VIDRO);
     GLint ok = 0;
@@ -2156,11 +2198,15 @@ static int progMontar1(int m) {
 // montagem. Quem consulta um uniform de `progs` ANTES de desenhar passa por progDe:
 // um programa ainda nao montado tem zero em tudo, e zero parece um uniform valido.
 static unsigned char progFalhou[GFX_NMODOS];
-static struct { int n; double soma, pior; } progTempo[2];   // 0 = no desenho, 1 = adiantado
+static struct { int n; double soma, pior; } progTempo[3];   // 0 = no desenho, 1 = adiantado, 2 = veio pronto do disco
 static int progAdiantando;
 static int progMontar(int m) {
   Uint64 t0 = SDL_GetPerformanceCounter();
   int ok = progMontar1(m), i = progAdiantando;
+#if NV_EFEITO_DISCO
+  if (progDoDisco) i = 2;
+  else if (!progNovoEm) progNovoEm = SDL_GetTicks() | 1u;
+#endif
   double ms = (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / (double)SDL_GetPerformanceFrequency();
   progTempo[i].n++; progTempo[i].soma += ms;
   if (ms > progTempo[i].pior) progTempo[i].pior = ms;
@@ -2187,6 +2233,9 @@ int gfx_aquecer_shaders(void) {
     GFX_VEU_CARD, GFX_AVATAR, GFX_HERO, GFX_HERO_CAM, GFX_ARTE, GFX_BRILHO_TOPO,
   };
   int i, m;
+#if NV_EFEITO_DISCO
+  Uint64 t0 = SDL_GetPerformanceCounter();
+#endif
   if (!vsProg) return 0;   // antes de gfx_iniciar
   for (i = 0; i < (int)sizeof ANTES + GFX_NMODOS; i++) {
     m = i < (int)sizeof ANTES ? ANTES[i] : i - (int)sizeof ANTES;
@@ -2194,9 +2243,17 @@ int gfx_aquecer_shaders(void) {
     progAdiantando = 1;
     progDe(m);
     progAdiantando = 0;
+#if NV_EFEITO_DISCO
+    // Do disco cada um custa 1 ms: varios por quadro, ate 2 ms.
+    if (progDoDisco && (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / (double)SDL_GetPerformanceFrequency() < 2.0) continue;
+#endif
     return 1;
   }
-  if (progTempo[0].n + progTempo[1].n) {
+#if NV_EFEITO_DISCO
+  if (progTempo[2].n) printf("[shaders] do disco: %d (%.0f ms, pior %.1f)\n", progTempo[2].n, progTempo[2].soma, progTempo[2].pior);
+  if (progTempo[0].n + progTempo[1].n + progTempo[2].n) efeitodisco_fechar();
+#endif
+  if (progTempo[0].n + progTempo[1].n + progTempo[2].n) {
     printf("[shaders] prontos: %d no primeiro uso (%.0f ms, pior %.1f) e %d adiantados (%.0f ms, pior %.1f)\n",
            progTempo[0].n, progTempo[0].soma, progTempo[0].pior,
            progTempo[1].n, progTempo[1].soma, progTempo[1].pior);
@@ -2224,6 +2281,9 @@ int gfx_iniciar(void) {
   memset(progs, 0, sizeof progs);
   memset(progFalhou, 0, sizeof progFalhou);
   memset(progTempo, 0, sizeof progTempo);
+#if NV_EFEITO_DISCO
+  efeitodisco_iniciar(discoArq, discoAchar, discoConfia);
+#endif
   if (!progMontar(GFX_CARD)) return 0;
   glUseProgram(progs[GFX_CARD].prog);
   progAtual = GFX_CARD;

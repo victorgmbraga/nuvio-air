@@ -1,5 +1,5 @@
 #!/bin/bash
-# Os efeitos enxutos da build sem conta pintam o mesmo que os de sempre.
+# Os efeitos enxutos da build sem conta pintam o mesmo que os de sempre, e voltam do disco iguais.
 # Precisa de um GL de verdade (janela escondida). Ver tests/efeitos_enxutos.c.
 #   bash tests/efeitos_enxutos.sh
 set -euo pipefail

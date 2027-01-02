@@ -87,6 +87,11 @@
 // a Home andava a 50 quadros por segundo. So aqui porque so nela foi medido.
 #define NV_EFEITO_ENXUTO NV_LOCAL
 
+// EFEITOS PRONTOS EM DISCO (efeitodisco.h): os programas de desenho compilados numa abertura
+// servem para as seguintes. Compilar os 52 custava 2,9 s da S95D, espalhados pelos primeiros
+// segundos; carregar custa 50 ms. So aqui porque so nela foi medido.
+#define NV_EFEITO_DISCO NV_LOCAL
+
 // CONFERE O CERTIFICADO DE TODO SITE (tlsconf.h), menos os da rede de casa. So aqui porque so nesta
 // TV se provou que os enderecos dos addons passam; as outras builds rodam em aparelhos de 2018.
 #define NV_TLS_CONFERE  NV_LOCAL

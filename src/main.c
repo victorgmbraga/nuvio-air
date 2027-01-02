@@ -3,7 +3,7 @@
 #include "arranque.h"
 #include "swapint.h"
 #include "quadroc.h"
-#include "semconta.h"   // NV_REPOUSO, NV_TLS_CONFERE
+#include "semconta.h"   // NV_REPOUSO, NV_EFEITO_DISCO, NV_TLS_CONFERE
 #include "repouso.h"
 #include "streams.h"
 #ifdef NV_DTS_DEBUG
@@ -1712,6 +1712,10 @@ int main(int argc, char **argv) {
   marco("gfx_iniciar");
   NV_ETAPA("gfx_iniciar (shaders)");
   arranque_etapa("gfx_iniciar");
+#if NV_EFEITO_DISCO
+  { char ef[700];
+    if (dados_caminho(ef, sizeof ef, "efeitos.bin")) gfx_efeitos_disco(ef, !avisos_sessao_anterior_caiu()); }
+#endif
   if (!gfx_iniciar()) { printf("[arranque] gfx_iniciar FALHOU\n"); fflush(stdout); return 1; }
   printf("[arranque] gfx_iniciar ok\n"); fflush(stdout);
   // A marca da abertura (#213), ANTES do primeiro quadro: ele ja nasce com ela,
@@ -2440,6 +2444,9 @@ int main(int argc, char **argv) {
       shadersProntos = !gfx_aquecer_shaders();
       proxShader = agora + (Uint32)(NV_DT(s0) * 4.0);
     }
+#if NV_EFEITO_DISCO
+    if (!shadersProntos) gfx_efeitos_parcial();
+#endif
     fAux = NV_DT(t0);
     gputempo_quadro_fim();
     t0 = NV_T0();

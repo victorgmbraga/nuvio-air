@@ -6,7 +6,8 @@
 //     que o vertice de 16 bits arredonda e a mesma nos dois, para casar com o anel e a sombra.)
 // Sem o ruido contra faixas (Ajustes > Suavizar degrades), que na troca de arte entrava duas vezes e
 // agora entra uma; com ele ligado a diferenca so pode crescer do tamanho dele.
-// O que o enxuto nao sabe fazer tem de ficar no de sempre.
+// O que o enxuto nao sabe fazer tem de ficar no de sempre. E o programa que volta do disco
+// (efeitodisco.h) pinta exatamente o que o compilado pintou.
 //   bash tests/efeitos_enxutos.sh
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE   // RTLD_NEXT
@@ -30,7 +31,7 @@ static GLuint arte[NARTES], luz, alvo;
 static const unsigned long long ENXUTOS = 1ull << GFX_CHEIO_OPACO | 1ull << GFX_CHEIO_TROCA | 1ull << GFX_CARD_LISO;
 static const GfxRect TELA = { 0, 0, W, H };
 
-static int exata;   // exata: o driver recebe os shaders sem `mediump`
+static int exata, compilados;   // exata: o driver recebe os shaders sem `mediump`
 void glShaderSource(GLuint s, GLsizei n, const GLchar *const *t, const GLint *tam) {
   static void (*real)(GLuint, GLsizei, const GLchar *const *, const GLint *);
   char *c, *m;
@@ -39,6 +40,11 @@ void glShaderSource(GLuint s, GLsizei n, const GLchar *const *t, const GLint *ta
   assert(n == 1 && !tam && (c = strdup(t[0])));
   while (exata && (m = strstr(c, "mediump")) != NULL) memcpy(m, "highp  ", 7);
   um = c; real(s, 1, &um, NULL); free(c);
+}
+void glCompileShader(GLuint s) {
+  static void (*real)(GLuint);
+  if (!real) *(void **)&real = dlsym(RTLD_NEXT, "glCompileShader");
+  compilados++; real(s);
 }
 
 // Uma foto de mentira: rampas lentas, contornos duros e um pouco de textura fina.
@@ -212,9 +218,12 @@ static void cenas(void) {
 
 int main(void) {
   const char *dir = getenv("NUVIO_DADOS");
+  char arq[700];
   SDL_Window *w;
   GLuint tex;
-  int i;
+  GLint formatos = 0;
+  int i, l, n;
+  unsigned long long quer;
   setvbuf(stdout, NULL, _IOLBF, 0);
   assert(dir && !SDL_Init(SDL_INIT_VIDEO));
 #ifdef __APPLE__
@@ -234,6 +243,7 @@ int main(void) {
   glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
   assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
   gfx_tamanho_alvo(W, H);
+  snprintf(arq, sizeof arq, "%s/efeitos.bin", dir);
   ajustes_dir(dir);
   ajustes_iniciar();
   assert(gfx_iniciar());
@@ -253,8 +263,30 @@ int main(void) {
   assert(gfx_iniciar());
   CENA(C.comLuz = 1, C.a = 1); comparar("arte parada, com ruido", parada, 1, 1, 0);
   CENA(C.comLuz = 1, C.b = 1, C.alfaA = 0.5f, C.alfaB = 1); comparar("troca de arte, com ruido", troca, 1, 3, 10);
+  exata = 0;
+  gfx_encerrar();
+  gfx_efeitos_disco(arq, 1);
+  assert(gfx_iniciar());
+
+  // Do disco: a segunda abertura nao compila nenhum dos tres, e a imagem e a mesma.
   while (gfx_aquecer_shaders()) { }
   assert(gfx_shaders_falhos() == 0);
-  printf("PASS: efeitos enxutos (%d cenas)\n", vistas);
+  glGetIntegerv(0x87FE, &formatos);   // GL_NUM_PROGRAM_BINARY_FORMATS
+  while (glGetError() != GL_NO_ERROR) { }
+  quer = retrato();
+  for (i = 0; formatos > 0 && access(arq, R_OK) && i < 100; i++) usleep(50000);
+  for (l = 0; l < 2; l++) {
+    gfx_encerrar();
+    compilados = 0;
+    gfx_efeitos_disco(arq, l == 0);
+    assert(gfx_iniciar());
+    assert(retrato() == quer);
+    n = compilados;
+    while (gfx_aquecer_shaders()) { }
+    assert(retrato() == quer && gfx_shaders_falhos() == 0);
+    printf("%s: %d compilados ate a primeira tela, %d ao todo\n", l ? "sem confiar no arquivo" : "do disco", n, compilados);
+    if (formatos > 0) assert(l ? compilados > 50 : compilados == 1);   // 1 = o shader de vertice comum
+  }
+  printf("PASS: efeitos enxutos (%d cenas%s)\n", vistas, formatos > 0 ? " e a volta do disco" : "; este GL nao devolve programa pronto");
   return 0;
 }

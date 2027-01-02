@@ -522,6 +522,12 @@ int  gfx_iniciar(void);
 // monta mais um dos que faltam, para a primeira visita a uma tela nao pagar por ele.
 // Devolve 0 quando nao falta nenhum.
 int  gfx_aquecer_shaders(void);
+// Onde ficam os programas ja montados (efeitodisco.h; so com NV_EFEITO_DISCO). Antes de
+// gfx_iniciar. `confia` 0 = a sessao anterior caiu: apaga o arquivo e compila tudo.
+void gfx_efeitos_disco(const char *arquivo, int confia);
+// Uma vez por quadro enquanto faltar algum: um efeito novo espera no maximo 5 s para ir ao arquivo.
+// Quem abre o app e vai direto a um filme nao chega ao fim da lista, e sem isto compilaria sempre.
+void gfx_efeitos_parcial(void);
 int  gfx_shaders_falhos(void);   // quantos o driver recusou
 // So com NV_REPOUSO (repouso.h): o resumo de tudo o que foi desenhado desde a ultima
 // chamada. Igual ao do quadro anterior = a mesma tela.
