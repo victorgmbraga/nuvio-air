@@ -264,6 +264,7 @@ int  mkvfix_estado(void) { return MKVFIX_NADA; }
 int  mkvfix_ocultas(void) { return 0; }
 int  mkvfix_url(char *out, size_t n) { (void)out; (void)n; return 0; }
 int  mkvfix_e_url(const char *u) { (void)u; return 0; }
+int  mkvfix_entregando(unsigned ms) { (void)ms; return 0; }
 void mkvfix_parar(void) {}
 #else
 
@@ -310,6 +311,7 @@ typedef struct {
   volatile int cancelar;
   atomic_int refs;
   atomic_uint pedidos;
+  _Atomic uint64_t entregueEm;     // ultimo byte aceito pelo player (agoraMs; 0 = nenhum)
 } Sess;
 
 static pthread_mutex_t G = PTHREAD_MUTEX_INITIALIZER;
@@ -590,6 +592,14 @@ void mkvfix_parar(void) {
   }
 }
 
+int mkvfix_entregando(unsigned ms) {
+  uint64_t em = 0;
+  pthread_mutex_lock(&G);
+  if (atual) em = atomic_load(&atual->entregueEm);
+  pthread_mutex_unlock(&G);
+  return em && agoraMs() - em <= ms;
+}
+
 int mkvfix_e_url(const char *url) {
   char pre[40];
   if (!url || porta <= 0) return 0;
@@ -657,6 +667,7 @@ static int ralo(void *u, const char *dados, size_t n) {
         tmp[e->s->oculta[i] - e->prox] = MKVFIX_TIPO_ESCONDIDA;
     if (!enviar(e->sock, tmp, k, e->s)) { e->falhouEnvio = 1; return 0; }
     e->prox += (int64_t)k; dados += k; n -= k;
+    atomic_store(&e->s->entregueEm, agoraMs());
   }
   return e->prox <= e->fim;
 }

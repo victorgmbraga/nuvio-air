@@ -503,6 +503,8 @@ static int     miniGuia;
 // vale; o indice e re-resolvido pelo IMDb quando alguem precisa dele (ver
 // idxAtual).
 static CatItem itemFixo; static int temFixo;
+// O titulo que player_abrir_titulo pediu ("" = o que estiver no indice).
+static char tituloPedido[sizeof ((CatItem *)0)->imdb];
 // A mesma URL que a pagina mostrava ao pedir Play. So a URL e copiada:
 // texturas continuam no cache assincrono e nunca seguram a entrada do video.
 static char cinemaArte[NV_TEX_URL_MAX];
@@ -1883,6 +1885,35 @@ static void armarTituloGuardado(void) {
   cacheboost_backend_titulo(alvo);
 }
 
+static int mesmoId(const char *a, const char *b) {
+  char x[sizeof tituloPedido], y[sizeof tituloPedido];
+  idbase_copiar(a, x, sizeof x); idbase_copiar(b, y, sizeof y);
+  return x[0] && !strcmp(x, y);
+}
+// A copia do titulo que esta abertura vai tocar, tirada de uma vez e conferida: `idx` podia trocar de
+// dono entre a conta do indice e a copia (MEDIDO na S95D em 02/01/2027: o Next de Black Clover abriu o
+// Dune, 2 ms depois de "continuar assistindo refeita"). Deixa `idx` no lugar onde ele esta.
+static int copiarAlvo(CatItem *c) {
+  if (!tituloPedido[0]) return cat_copiar_item(idx, c);
+  for (int k = 0; k < 8; k++) {
+    int i = cat_indice_titulo(tituloPedido, idx);
+    if (i < 0) break;
+    if (cat_copiar_item(i, c) && mesmoId(c->imdb, tituloPedido)) { idx = i; return 1; }
+  }
+  // Saiu do catalogo ao fechar: a copia que o player tinha entra de novo, como em idxAtual.
+  if (temFixo && mesmoId(itemFixo.imdb, tituloPedido)) {
+    int i = cat_acrescentar(&itemFixo);
+    *c = itemFixo;
+    if (i >= 0) idx = i;
+    return 1;
+  }
+  return cat_copiar_item(idx, c);
+}
+void player_abrir_titulo(int palpite, const char *imdb) {
+  snprintf(tituloPedido, sizeof tituloPedido, "%s", imdb ? imdb : "");
+  player_abrir(palpite, NULL);
+  tituloPedido[0] = 0;
+}
 void player_abrir(int indiceCatalogo, const char *url) {
 #ifdef NV_TOUCH_UI
   avToqueCanal[0] = 0;
@@ -1907,6 +1938,8 @@ void player_abrir(int indiceCatalogo, const char *url) {
   int ficaMini = querMini; querMini = 0;
   int n = cat_n(); if (n < 1) n = 1;
   idx = ((indiceCatalogo % n) + n) % n;
+  static CatItem alvo;             // so o fio da interface abre
+  const int temAlvo = copiarAlvo(&alvo);
   idxVivo = idx;
   // Serie aberta pela ilha ou pelo player sem passar pelo detalhe: sem a lista
   // nao ha cards de episodios nem "Up next". Idempotente com o roteador de app.c.
@@ -1928,9 +1961,9 @@ void player_abrir(int indiceCatalogo, const char *url) {
   epgIdx = -1;
   // Canal ao vivo nao tem classificacao por titulo: o id "cs:channel:..." nao
   // existe na base parental e o pedido so gastaria uma requisicao.
-  { const CatItem *ci = cat_item(idx);
-    // A COPIA e feita AQUI, no unico instante em que o indice e sabidamente o
-    // do titulo pedido. Ver item().
+  { const CatItem *ci = temAlvo ? &alvo : NULL;
+    // A COPIA foi feita na entrada (copiarAlvo), no unico instante em que o indice e
+    // sabidamente o do titulo pedido. Ver item().
     if (ci) { itemFixo = *ci; temFixo = 1; } else temFixo = 0;
     cinemaArteIniciar(temFixo ? &itemFixo : NULL);
     itemSessao = nv_perfil_sessao_ler();

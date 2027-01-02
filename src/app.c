@@ -2390,7 +2390,7 @@ static void prepararAoAbrir(void) {
 // Next e uma intencao explicita (botao ou contagem que ja disparou). Enquanto
 // o worker independente termina, o episodio atual continua sendo o dono do
 // video/progresso; nunca resolve a mesma escolha outra vez no caminho frio.
-static struct { int tem, titulo, t, e, apontar; unsigned geracao; uint64_t sessaoPerfil; char atual[64], alvo[64]; Uint32 desde; } proximoIntento;
+static struct { int tem, t, e, apontar; unsigned geracao; uint64_t sessaoPerfil; char atual[64], alvo[64]; Uint32 desde; } proximoIntento;
 // Quanto o Next espera o preparo em curso, na build sem conta: um addon mudo o segura por ate 24 s, e a
 // escolha normal decide sem ele em 5. Nas outras builds a espera e a de sempre, sem limite.
 #define PROXIMO_ESPERA_MS 6000u
@@ -2427,7 +2427,7 @@ static void abrirProximoEpisodio(int t, int e, int apontar) {
       player_toast(i18n("Abrindo fonte"), NV_PROXIMO_PRONTO ? PROXIMO_ESPERA_MS : 1500);
       proximoIntento.desde = SDL_GetTicks();
     }
-    proximoIntento.tem = 1; proximoIntento.titulo = titulo;
+    proximoIntento.tem = 1;
     proximoIntento.t = t; proximoIntento.e = e; proximoIntento.apontar = apontar;
     proximoIntento.geracao = proximopreparo_geracao();
     proximoIntento.sessaoPerfil = sessaoPerfil;
@@ -2462,8 +2462,9 @@ static void abrirProximoEpisodio(int t, int e, int apontar) {
     proximopreparo_liberar_resultado(&preparada); proximopreparo_cancelar();
     return;
   }
-  player_abrir(cat_indice_vivo(titulo, imdb), NULL);
+  player_abrir_titulo(titulo, imdb);
   player_definir_episodio(t, e);
+  titulo = player_indice();        // fechar reordenou o catalogo
   // Abrir/fechar nao seguram a trava de identidade. Conferir outra vez antes
   // de publicar a lista e seu orcamento como uma unica transferencia curta.
   if (!nv_perfil_sessao_travar(sessaoPerfil)) {
@@ -2532,7 +2533,8 @@ static void proximoPreparoPasso(void) {
   if (player_aberto() && !player_quer_sair() && !player_id_canal()[0]) alvoPlayer(atual, sizeof atual);
   proximopreparo_passo(atual);
   if (!proximoIntento.tem) return;
-  if (!atual[0] || strcmp(atual, proximoIntento.atual) || player_indice() != proximoIntento.titulo ||
+  // `atual` ja diz titulo e episodio. O indice nao: ele muda com o catalogo refeito, e o Next se perdia.
+  if (!atual[0] || strcmp(atual, proximoIntento.atual) ||
       proximoIntento.geracao != proximopreparo_geracao() ||
       !nv_perfil_sessao_atual(proximoIntento.sessaoPerfil)) {
     memset(&proximoIntento, 0, sizeof proximoIntento); proximopreparo_cancelar();
@@ -2816,7 +2818,7 @@ static void abrirParte(int fonte, const PartesLista *l, int k) {
     } else if (k != l->atual || a->tipo != PARTE_EP) t = e = -1;
   }
   diagnostico_cancelar_vazao();
-  player_abrir(cat_indice_vivo(titulo, imdb), NULL);
+  player_abrir_titulo(titulo, imdb);
   player_definir_episodio(t, e);
   stream_definir_atual(fonte);
   voltaFonte = escolhida;
@@ -3145,10 +3147,18 @@ static void vigiarAberturaManual(void) {
 // PRAZO DE ABERTURA (#202, inicio.h): 15 s sem nenhum sinal de vida, 30 s com
 // dado chegando — e o curto so quando a proxima candidata nao e pior que esta
 // (nunca baixar a qualidade por pressa; sem proxima, 30 s).
+#if defined(NV_TPK) && NV_MKV_ANTES
+int video_tpk_abertura_viva(Uint32 *leituraMs);   // video_tpk.c
+#endif
 static int aberturaVencida(Uint32 desde) {
   static int chaveAt = -1, chaveN = -1, chaveT = -1, semPerda;
   InicioAbertura g;
-  int at;
+  int at, viva = 0;
+#if defined(NV_TPK) && NV_MKV_ANTES
+  { Uint32 lendo = 0;
+    viva = video_tpk_abertura_viva(&lendo);
+    desde = desde > lendo ? desde - lendo : 0; }
+#endif
   if (!player_carregando() || desde <= INICIO_ABRE_SEM_SINAL_MS || video_fonte_tocou()) return 0;
   // O CAMINHO DO DV ABRINDO nao e fonte muda: o nosso demux abre o arquivo de
   // novo (22,8 s numa fonte lenta da C9, 08/10) e tem o recuo proprio (fonte
@@ -3162,7 +3172,7 @@ static int aberturaVencida(Uint32 desde) {
   memset(&g, 0, sizeof g);
   g.desdeMs = desde;
   g.proximaSemPerda = semPerda;
-  g.dadoChegando = video_pronto() || video_buffer_fim() > 0.5;
+  g.dadoChegando = viva || video_pronto() || video_buffer_fim() > 0.5;
   { const Stream *s = stream_item(at);
     g.pesado = s && (s->badges & (badges_bit("r-4k") | badges_bit("v-dv"))); }
 #ifdef NV_ANDROID
@@ -6602,7 +6612,7 @@ void app_atualizar(float dt, Uint32 agora) {
       // Consumida aqui uma unica vez; o titulo continua o da pagina aberta.
       consumirFolhaTocar(&t, &e);
       diagnostico_cancelar_vazao();
-      player_abrir(cat_indice_vivo(titulo, imdb),NULL);
+      player_abrir_titulo(titulo, imdb);
       player_definir_episodio(t,e);
       stream_definir_atual(fonte);
       // Qualquer escolha nova invalida a resposta de um torrent anterior; o
@@ -6741,7 +6751,7 @@ void app_atualizar(float dt, Uint32 agora) {
       const CatItem *ci = cat_item(titulo);
       snprintf(imdb, sizeof imdb, "%s", ci ? ci->imdb : "");
       diagnostico_cancelar_vazao();
-      player_encerrar(); player_abrir(cat_indice_vivo(titulo, imdb),NULL);
+      player_encerrar(); player_abrir_titulo(titulo, imdb);
       player_definir_episodio(t,e);
       buscaNextAlvo[0] = 0;   // episodio escolhido na lista: a memoria do titulo, nao o Next
       marco("buscando fontes"); buscarParaPlayer();

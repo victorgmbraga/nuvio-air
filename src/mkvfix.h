@@ -131,6 +131,8 @@ int  mkvfix_ocultas(void);
 // nao subiu.
 int  mkvfix_url(char *out, size_t n);
 int  mkvfix_e_url(const char *url);
+// 1 = o player recebeu bytes deste arquivo pelo servidor nos ultimos `ms`.
+int  mkvfix_entregando(unsigned ms);
 // Fim do video: cancela a sessao e as conexoes (o servidor fica de pe).
 void mkvfix_parar(void);
 

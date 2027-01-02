@@ -404,6 +404,7 @@ static struct {
   // Legendas de texto escondidas da TV (mkvfix.h): a abertura espera a sonda
   // quando o cabecalho ja mostrou ASS/SSA; senao, uma reabertura cedo.
   int esperando; Uint32 esperaDesde;
+  Uint32 leituraMs;      // quanto a leitura do cabecalho segurou esta abertura
   int reabriuLeg;
 } mf;
 static char mfEspUrl[sizeof urlAtual], mfEspCab[sizeof cabecalhos];
@@ -761,7 +762,7 @@ static void mfBombear(void) {
     char u[256];
     e = mkvfix_estado();
     if (e == MKVFIX_SONDANDO && SDL_GetTicks() - mf.esperaDesde < MF_ESPERA_MS) return;
-    mf.esperando = 0;
+    mf.esperando = 0; mf.leituraMs = SDL_GetTicks() - mf.esperaDesde;
     if (!ativo || parado || !hAbrir) return;
     if ((mkvfix_ocultas() > 0 || mkvfix_relay()) && mkvfix_url(u, sizeof u)) {
       mf.ativo = 1;
@@ -806,6 +807,15 @@ static void mfBombear(void) {
 }
 __attribute__((visibility("default")))
 int video_tpk_aviso_busca(void) { return atomic_exchange(&mfAviso, 0); }
+// PARA O PRAZO DE ABERTURA (app.c): 1 = o player esta recebendo o arquivo pelo servidor local. E
+// `leituraMs` e o tempo que ele ficou sem link nenhum, com o cabecalho sendo lido antes: nao conta.
+// MEDIDO na S95D em 02/01/2027: 1,7 s lendo num servidor lento, e a fonte boa foi descartada aos 15 s
+// com 46 MB ja entregues; a seguinte so mostrou imagem aos 28.
+#define MF_ENTREGA_MS 3000u
+int video_tpk_abertura_viva(Uint32 *leituraMs) {
+  *leituraMs = mf.esperando ? SDL_GetTicks() - mf.esperaDesde : mf.leituraMs;
+  return mf.ativo && mkvfix_entregando(MF_ENTREGA_MS);
+}
 
 // Abre urlAtual no host. Serve a fonte nova e ao recarregar da reconexao.
 static void abrirSessao(void) {

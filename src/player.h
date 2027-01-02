@@ -19,6 +19,10 @@
 //
 // Com NULL, aguarda a consulta de fontes; nao simula uma reproducao.
 void player_abrir(int indiceCatalogo, const char *url);
+// ABRE ESTE TITULO logo depois de fechar o anterior (Next, outro episodio, outra fonte). Fechar manda
+// um fio refazer o "Continuar assistindo", e o indice muda de dono alguns ms depois: aqui quem vale e
+// o imdb, e `palpite` e so por onde comecar a procurar. Sem imdb, o mesmo que player_abrir(palpite).
+void player_abrir_titulo(int palpite, const char *imdb);
 // A3: o logo e o Play do detalhe neste quadro; a abertura que comeca logo
 // depois parte deles (o logo vai ao centro, o Play vira o anel).
 void player_morph_de(GfxRect logo, GfxRect play);

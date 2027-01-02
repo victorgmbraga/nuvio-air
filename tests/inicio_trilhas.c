@@ -26,7 +26,22 @@ uint64_t badges_bit(const char *id) { (void)id; return 0; }
 int video_quadro_visto(void) { return 0; }
 #endif
 
+#if defined(NV_TPK) && NV_MKV_ANTES
+static int entregando; static Uint32 lendo;
+int video_tpk_abertura_viva(Uint32 *ms) { *ms = lendo; return entregando; }
+#endif
+
 int main(void) {
+#if defined(NV_TPK) && NV_MKV_ANTES
+  // S95D, 02/01/2027: servidor lento, 1,7 s lendo o cabecalho e 46 MB ja no player aos 15 s.
+  lendo = 1700;
+  CHECK(!aberturaVencida(15004)); CHECK(!aberturaVencida(16700)); // a leitura nao gasta o prazo
+  CHECK(aberturaVencida(16704));
+  entregando = 1;
+  CHECK(!aberturaVencida(16704)); CHECK(!aberturaVencida(31700)); // bytes chegando: o prazo longo
+  CHECK(aberturaVencida(31701));
+  entregando = 0; lendo = 0;
+#endif
   CHECK(!aberturaVencida(14000));
   CHECK(!aberturaVencida(15000));
   CHECK(aberturaVencida(15004)); // fonte realmente muda: continua no curto
