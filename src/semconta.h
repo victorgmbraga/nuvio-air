@@ -80,6 +80,10 @@
 // passos iguais. So aqui porque so na S95D foi medido.
 #define NV_PASSO_TELA   NV_LOCAL
 
+// CONFERE O CERTIFICADO DE TODO SITE (tlsconf.h), menos os da rede de casa. So aqui porque so nesta
+// TV se provou que os enderecos dos addons passam; as outras builds rodam em aparelhos de 2018.
+#define NV_TLS_CONFERE  NV_LOCAL
+
 // Textos novos, de telas que so esta build tem. As frases que falavam da conta sao
 // trocadas em i18n() (semconta_textos.h).
 #define NV_LOCAL_TXT_NOVO   "Cole o link do manifest.json do addon. Com \"Digitar pelo celular\" dá para colar vários de uma vez, separados por espaço."
@@ -94,6 +98,8 @@
 #define NV_LOCAL_TXT_REST_T "Restaurar os ajustes"
 #define NV_LOCAL_TXT_REST_C "Aparência, player, home e legendas voltam ao padrão de fábrica. Addons, chaves, listas, o que você assistiu e os ajustes desta TV (4K, memória, idioma) não mudam."
 #define NV_LOCAL_TXT_SEMSRV "Nenhum serviço conectado"
+// Na lista de addons, no lugar de "demorou ou nao respondeu": diz o que houve.
+#define NV_LOCAL_TXT_CERT   "Certificado do site inválido: conexão recusada"
 
 #define NV_LOCAL_USUARIO "local"
 #define NV_LOCAL_TMDB    "chave-tmdb.txt"

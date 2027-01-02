@@ -324,7 +324,8 @@ int rede_pedir(const RedePedido *p, RedeResposta *r) {
       PEDIDO_OPT(OPT_SSL_VERIFYPEER, pessoal ? 0L : 1L);
       PEDIDO_OPT(OPT_SSL_VERIFYHOST, pessoal ? 0L : 2L);
     }
-    if (p->ca_arquivo || discordCa[0]) PEDIDO_OPT(OPT_CAINFO, p->ca_arquivo ? p->ca_arquivo : discordCa);
+    if (p->ca_arquivo) PEDIDO_OPT(OPT_CAINFO, p->ca_arquivo);
+    else if (tlsRaizes(curl)) { r->erro = REDE_INDISPONIVEL; goto fim; }
     PEDIDO_OPT(OPT_USERAGENT, "Nuvio/1.8");
     /* Media diagnostics measure the player's wire body, without transparent
      * gzip inflation. Buffered requests retain negotiated decompression. */

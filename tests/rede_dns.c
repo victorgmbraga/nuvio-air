@@ -33,14 +33,14 @@ int main(void) {
     assert(tries == 2 && 2 * (retrans + retrans * 2) < 2000);
   }
   curl_setopt_f = option;
-  opcoesComuns(&handle, 2500);
+  opcoesComuns(&handle, "https://example.com/", 2500);
   /* Before the fix, every handle has its own DNS cache. */
   assert(shared != NULL);
   assert(deadline == 2500 && connectDeadline == 2000);
   assert(ipResolve == 0); /* Keep dual-stack, including IPv6-only networks. */
   assert(shared == dnsShare);
   shared = NULL;
-  opcoesComuns(&handle, 4000); /* Also reapplied after curl_easy_reset. */
+  opcoesComuns(&handle, "https://example.com/", 4000); /* Also reapplied after curl_easy_reset. */
   assert(shared == dnsShare && shareCalls == 2);
   setenv("RES_OPTIONS", "retrans:900 retry:3", 1);
   prepararDns(library, "1.17.1");

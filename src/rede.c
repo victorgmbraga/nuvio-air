@@ -5,6 +5,8 @@
 #include "negcache.h"
 #include "addonurl.h"
 #include "mediaurl.h"
+#include "semconta.h"   // NV_TLS_CONFERE
+#include "tlsconf.h"
 #include "negcache.inc"
 #include <pthread.h>
 #include <stdint.h>
@@ -939,6 +941,8 @@ char *rede_colocar_st(const char *url, int segundos, const char *const *cab,
 }
 
 void rede_discord_ca(const char *caminho) { (void)caminho; }
+void rede_ca_pasta(const char *pasta) { (void)pasta; }
+int rede_certificado_recusado(const char *url) { (void)url; return 0; }
 const char *rede_ultimo_erro(void) { return ""; }
 
 char *rede_postar_seguro_st(const char *url, int segundos, const char *const *cab,
@@ -1152,6 +1156,7 @@ static _Thread_local char redeErroBuf[256];   // CURLOPT_ERRORBUFFER (>= 256 byt
 // CA bundle (Mozilla, art/discord-ca.pem) configured once at startup. Android's
 // libcurl+mbedTLS is built with no CA path at all.
 static char discordCa[600];
+static char caPasta[600];   // as mesmas raizes, uma por arquivo (rede_ca_pasta)
 #ifndef NV_TPK40
 // Destino do endereco final do proximo pedido (so rede_baixar_trecho_st liga).
 static _Thread_local char *redeFinalDst;
@@ -1215,7 +1220,10 @@ static _Thread_local int redeParcialOk;
 #define INFO_NUM_CONNECTS  2097178
 #define INFO_REDIRECT_URL 1048607
 #define INFO_SIZE_DOWNLOAD 3145736
+// CURLINFO_SSL_VERIFYRESULT = CURLINFO_LONG + 13: por que o certificado foi recusado.
+#define INFO_TLS_MOTIVO    2097165
 #define OPT_CAINFO 10065
+#define OPT_CAPATH 10097
 #define OPT_ERRORBUFFER 10010
 #define OPT_POSTFIELDSIZE 60
 #define OPT_PROTOCOLS 181
@@ -1601,7 +1609,44 @@ static void descartarHandle(void *c) {
     hostsEsquecer();
   }
 }
+#if NV_TLS_CONFERE
+// CERTIFICADO RECUSADO (curl 60): diz qual site e por que, e lembra dele para a lista de addons. So
+// o host: o caminho de um addon leva a chave da pessoa.
+#define RECUSA_N 8
+static char recusas[RECUSA_N][96];
+static unsigned recusasN;
+static pthread_mutex_t recusaTrava = PTHREAD_MUTEX_INITIALIZER;
+static int recusado(const char *h) {
+  int i, sim = 0;
+  for (i = 0; i < RECUSA_N && !sim; i++) sim = recusas[i][0] && !strcmp(recusas[i], h);
+  return sim;
+}
+static void tlsRecusa(void *c, const char *url) {
+  char h[96], *fim = NULL;
+  long motivo = 0;
+  int novo;
+  if (curl_getinfo) { curl_getinfo(c, INFO_TLS_MOTIVO, &motivo); curl_getinfo(c, INFO_URL_FINAL, &fim); }
+  hostDaUrl(url, h, sizeof h);
+  pthread_mutex_lock(&recusaTrava);
+  if ((novo = h[0] && !recusado(h)) != 0) snprintf(recusas[recusasN++ % RECUSA_N], 96, "%s", h);
+  pthread_mutex_unlock(&recusaTrava);
+  if (!novo) return;   // uma linha por site
+  if (fim && *fim) hostDaUrl(fim, h, sizeof h);   // com redirecionamento, quem recusou foi o ultimo
+  printf("[rede] certificado recusado: %s (%s)\n", h, tlsconf_motivo(motivo));
+  fflush(stdout);
+}
+int rede_certificado_recusado(const char *url) {
+  char h[96];
+  int r;
+  hostDaUrl(url, h, sizeof h);
+  pthread_mutex_lock(&recusaTrava); r = h[0] && recusado(h); pthread_mutex_unlock(&recusaTrava);
+  return r;
+}
+#endif
 static void soltarHandleDesde(void *c, int r, const char *url, unsigned primeiraMs) {
+#if NV_TLS_CONFERE
+  if (r == 60) tlsRecusa(c, url);
+#endif
   // #382: HTTP recebido prova conectividade mesmo se o corpo falhou/parou.
   // O CURLcode original continua com o chamador e no painel de pedidos.
   if (avisoSaude) {
@@ -1663,7 +1708,33 @@ static unsigned long conexaoMs(unsigned long prazoMs) {
   if (m > 10000) m = 10000;
   return m < prazoMs ? m : prazoMs;
 }
-static void opcoesComuns(void *c, unsigned long prazoMs) {
+// DE ONDE VEM A CONFIANCA. Com a pasta, a libcurl abre so a raiz que o site usa; com o arquivo unico
+// ela le as 121 na primeira conexao de cada fio e as guarda (11 a 28 ms e mais de 1 MB por fio na S95D).
+static int tlsRaizes(void *c) {
+  if (caPasta[0] && !curl_setopt(c, OPT_CAPATH, caPasta)) return curl_setopt(c, OPT_CAINFO, (void *)0);
+  return discordCa[0] ? curl_setopt(c, OPT_CAINFO, discordCa) : 0;
+}
+static void tlsExigir(void *c) {
+  curl_setopt(c, OPT_SSL_VERIFYPEER, (long)1);
+  curl_setopt(c, OPT_SSL_VERIFYHOST, (long)2);
+  tlsRaizes(c);
+}
+#if NV_TLS_CONFERE
+// A rede de casa e o relogio errado ficam de fora (tlsconf.h). O que um endereco de casa redirecionar
+// para fora tambem: a libcurl tem uma regra so por pedido, e ali o primeiro passo ja era de confianca.
+static int tlsDeve(const char *url) {
+  static int avisou;
+  char *grande = nv_longa_expandir(url);
+  int casa = tlsconf_isenta(grande ? grande : url), certo = tlsconf_relogio((long long)time(NULL));
+  free(grande);
+  if (!certo && !__atomic_exchange_n(&avisou, 1, __ATOMIC_RELAXED)) {
+    printf("[rede] relogio da TV atrasado: certificados sem conferencia ate ele acertar\n");
+    fflush(stdout);
+  }
+  return !casa && certo;
+}
+#endif
+static void opcoesComuns(void *c, const char *url, unsigned long prazoMs) {
   if (dnsShare) curl_setopt(c, 10100 /* CURLOPT_SHARE */, dnsShare);
   curl_setopt(c, OPT_TIMEOUT_MS, (long)prazoMs);
   curl_setopt(c, OPT_CONNECTTIMEOUT_MS, (long)conexaoMs(prazoMs));
@@ -1676,13 +1747,20 @@ static void opcoesComuns(void *c, unsigned long prazoMs) {
   // Os addons sao servidos por hosts com cadeias que este aparelho de 2019 nao
   // conhece; o pacote de CAs dele e de fabrica e nao se atualiza. Verificar
   // recusaria fontes legitimas do dono. O conteudo e midia publica e a escolha
-  // esta escrita aqui de proposito.
-  curl_setopt(c, OPT_SSL_VERIFYPEER, (long)0);
-  curl_setopt(c, OPT_SSL_VERIFYHOST, (long)0);
+  // esta escrita aqui de proposito. (Na build sem conta vale tlsconf.h.)
+#if NV_TLS_CONFERE
+  if (tlsDeve(url)) tlsExigir(c);
+  else
+#endif
+  {
+    curl_setopt(c, OPT_SSL_VERIFYPEER, (long)0);
+    curl_setopt(c, OPT_SSL_VERIFYHOST, (long)0);
+    // Bundle embarcado como fallback: a verificacao esta desligada acima, mas se
+    // um dia ligar (ou a lib ignorar o VERIFYPEER) nao ha "sem CA" no Android.
+    if (discordCa[0]) curl_setopt(c, OPT_CAINFO, discordCa);
+  }
+  (void)url;
   curl_setopt(c, OPT_USERAGENT, "Nuvio/1.0 (webOS)");
-  // Bundle embarcado como fallback: a verificacao esta desligada acima, mas se
-  // um dia ligar (ou a lib ignorar o VERIFYPEER) nao ha "sem CA" no Android.
-  if (discordCa[0]) curl_setopt(c, OPT_CAINFO, discordCa);
   redeErroBuf[0] = 0;
   redeErroTxt[0] = 0;
   curl_setopt(c, OPT_ERRORBUFFER, redeErroBuf);
@@ -2409,7 +2487,7 @@ static char *rede_baixar_interno3(const char *url, int segundos, long *tam,
     curl_setopt(c, OPT_WRITEFUNCTION, receber);
     curl_setopt(c, OPT_WRITEDATA, &b);
     curl_setopt(c, OPT_FOLLOWLOCATION, (long)1);
-    opcoesComuns(c, resta);
+    opcoesComuns(c, url, resta);
     ligarVigia(c, &vigia, prazoMs);
     curl_setopt(c, OPT_ACCEPT_ENCODING, "");   // "" = todas as que a lib suporta
     if (cab && slist_append) {
@@ -2577,7 +2655,7 @@ int rede_url_final_tipo(const char *url, int segundos, const char *const *cab,
   curl_setopt(c, OPT_WRITEDATA, &s);
   curl_setopt(c, OPT_FOLLOWLOCATION, (long)1);
   prazoMs = (unsigned long)(segundos > 0 ? segundos : 20) * 1000UL;
-  opcoesComuns(c, prazoMs);
+  opcoesComuns(c, url, prazoMs);
   ligarVigia(c, &vigia, prazoMs);
   // Um pedaco minusculo em vez de HEAD: varios servidores de debrid respondem
   // HEAD com 405 ou mentem no redirecionamento, mas honram Range.
@@ -2658,7 +2736,7 @@ int rede_aquecer_job(const char *const *origens, int n, unsigned *ms, RedeJob *j
     curl_setopt(c, OPT_NOBODY, (long)1);
     curl_setopt(c, OPT_WRITEFUNCTION, descartarCorpo);
     curl_setopt(c, OPT_FOLLOWLOCATION, (long)0);
-    opcoesComuns(c, 4000UL);
+    opcoesComuns(c, u, 4000UL);
     if (rede_job_estado(job) != REDE_OK) { soltarHandleR(c, 42, u); break; }
     if (job) {
       curl_setopt(c, OPT_XFERINFOFUNCTION, vigiarMorno);
@@ -2710,7 +2788,7 @@ char *rede_apagar(const char *url, int segundos, const char *const *cab,
   curl_setopt(c, OPT_URL, url);
   curl_setopt(c, OPT_WRITEFUNCTION, receber);
   curl_setopt(c, OPT_WRITEDATA, &b);
-  opcoesComuns(c, (unsigned long)(segundos > 0 ? segundos : 20) * 1000UL);
+  opcoesComuns(c, url, (unsigned long)(segundos > 0 ? segundos : 20) * 1000UL);
   curl_setopt(c, OPT_ACCEPT_ENCODING, "");
   curl_setopt(c, OPT_CUSTOMREQUEST, "DELETE");
   if (slist_append) {
@@ -2774,7 +2852,7 @@ int rede_baixar_fluxo(const char *url, int segundos, const char *const *cab,
   curl_setopt(c, OPT_WRITEDATA, &f);
   curl_setopt(c, OPT_FOLLOWLOCATION, (long)1);
   prazoMs = (unsigned long)(segundos > 0 ? segundos : 60) * 1000UL;
-  opcoesComuns(c, prazoMs);
+  opcoesComuns(c, url, prazoMs);
   ligarVigia(c, &vigia, prazoMs);
   curl_setopt(c, OPT_ACCEPT_ENCODING, "");
   if (cab && slist_append) {
@@ -2806,7 +2884,10 @@ int rede_baixar_fluxo(const char *url, int segundos, const char *const *cab,
 void rede_discord_ca(const char *caminho) {
   snprintf(discordCa, sizeof discordCa, "%s", caminho ? caminho : "");
 }
-#define OPT_CAINFO 10065
+void rede_ca_pasta(const char *pasta) {
+  // Um caminho cortado seria uma pasta vazia, e com ela nenhum site passaria.
+  snprintf(caPasta, sizeof caPasta, "%s", pasta && strlen(pasta) < sizeof caPasta ? pasta : "");
+}
 
 static char *postarNativo(const char *url, int segundos, const char *const *cab,
                           const char *corpo, int *status, int seguro, int *retryAfter,
@@ -2826,13 +2907,11 @@ static char *postarNativo(const char *url, int segundos, const char *const *cab,
   curl_setopt(c, OPT_URL, url);
   curl_setopt(c, OPT_WRITEFUNCTION, receber);
   curl_setopt(c, OPT_WRITEDATA, &b);
-  opcoesComuns(c, (unsigned long)(segundos > 0 ? segundos : 20) * 1000UL);
+  opcoesComuns(c, url, (unsigned long)(segundos > 0 ? segundos : 20) * 1000UL);
   curl_setopt(c, OPT_ACCEPT_ENCODING, "");
   if (seguro) {
     // OAuth credentials require authenticated TLS and never follow redirects.
-    curl_setopt(c, OPT_SSL_VERIFYPEER, (long)1);
-    curl_setopt(c, OPT_SSL_VERIFYHOST, (long)2);
-    if (discordCa[0]) curl_setopt(c, OPT_CAINFO, discordCa);
+    tlsExigir(c);
     curl_setopt(c, OPT_FOLLOWLOCATION, (long)0);
   }
   if (retryAfter) {
@@ -3071,7 +3150,7 @@ int rede_medir_vazao(const char *url, const char *const *cab, int segundos,
   curl_setopt(c, OPT_FOLLOWLOCATION, (long)1);
   // Prazo: a janela mais o prazo do 1o byte (8 s, ou o de rede_vazao_espera) para DNS, TLS, redirecionamentos e o primeiro
   // byte. O conexaoMs de opcoesComuns fica no teto de 10 s.
-  opcoesComuns(c, ct.janelaMs + vazEsperaMs);
+  opcoesComuns(c, url, ct.janelaMs + vazEsperaMs);
   curl_setopt(c, OPT_XFERINFOFUNCTION, contadorVigia);
   curl_setopt(c, OPT_XFERINFODATA, &ct);
   curl_setopt(c, OPT_NOPROGRESS, (long)0);
@@ -3174,9 +3253,7 @@ RedeTls *rede_tls_abrir(const char *url, int segundos) {
   curl_setopt(c, OPT_TCP_KEEPIDLE, (long)15);
   curl_setopt(c, OPT_TCP_KEEPINTVL, (long)5);
   // Presence sends OAuth credentials: fail closed if the CA store is stale.
-  curl_setopt(c, OPT_SSL_VERIFYPEER, (long)1);
-  curl_setopt(c, OPT_SSL_VERIFYHOST, (long)2);
-  if (discordCa[0]) curl_setopt(c, OPT_CAINFO, discordCa);
+  tlsExigir(c);
   r = performTmdb(c, url);
   if (r == 0 && curl_getinfo) curl_getinfo(c, INFO_LASTSOCKET, &fd);
   if (r != 0 || fd < 0) {
@@ -3419,12 +3496,10 @@ char *rede_baixar_trecho64_vigiado(const char *url, const char *headers,
     r.urgent=urgent; r.idle_ms=idle_ms; r.stalled=stalled; r.progress_ms=pedidoAgoraMs();
     c = pegarHandle(current);
     if (!c) return NULL;
-    opcoesComuns(c, 15000);
+    opcoesComuns(c, current, 15000);
     /* DTS requests may carry provider credentials: always authenticate TLS,
      * independent of the legacy generic download defaults. */
-    curl_setopt(c, OPT_SSL_VERIFYPEER, (long)1);
-    curl_setopt(c, OPT_SSL_VERIFYHOST, (long)2);
-    if (discordCa[0]) curl_setopt(c, OPT_CAINFO, discordCa);
+    tlsExigir(c);
     curl_setopt(c, OPT_URL, current);
     curl_setopt(c, OPT_RANGE, range);
     curl_setopt(c, OPT_FOLLOWLOCATION, (long)0);
@@ -3583,11 +3658,9 @@ int rede_fluxo64(const char *url, const char *headers, int64_t start,
     f.sink = sink; f.opaque = opaque; f.stallMs = stall_ms; f.lastByteMs = fluxoAgoraMs();
     c = pegarHandle(current);
     if (!c) return -1;
-    opcoesComuns(c, 15000);                 /* connect deadline from here...      */
+    opcoesComuns(c, current, 15000);        /* connect deadline from here...      */
     curl_setopt(c, OPT_TIMEOUT_MS, (long)0); /* ...but no limit on the whole body */
-    curl_setopt(c, OPT_SSL_VERIFYPEER, (long)1);
-    curl_setopt(c, OPT_SSL_VERIFYHOST, (long)2);
-    if (discordCa[0]) curl_setopt(c, OPT_CAINFO, discordCa);
+    tlsExigir(c);
     curl_setopt(c, OPT_URL, current);
     curl_setopt(c, OPT_RANGE, range);
     curl_setopt(c, OPT_FOLLOWLOCATION, (long)0);

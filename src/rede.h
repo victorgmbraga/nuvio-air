@@ -495,6 +495,11 @@ int rede_segmento_suspeito(const char *s, unsigned n);
 // Startup only: optional trusted CA bundle for Discord OAuth and Gateway.
 // Empty uses libcurl system trust; never disables certificate verification.
 void rede_discord_ca(const char *pemPath);
+// As mesmas raizes numa pasta com um arquivo por raiz, nomeado pelo hash do OpenSSL
+// (tools/ca_pasta.sh). Vale no lugar do arquivo unico onde a libcurl aceitar. Startup only.
+void rede_ca_pasta(const char *pasta);
+// So com NV_TLS_CONFERE (semconta.h): 1 = o certificado deste site foi recusado nesta sessao.
+int rede_certificado_recusado(const char *url);
 // OAuth POST: verified TLS, dedicated handle, no native redirects.
 char *rede_postar_seguro_st(const char *url, int segundos, const char *const *cab,
                             const char *corpo, int *status);

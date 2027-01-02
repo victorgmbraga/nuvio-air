@@ -1484,6 +1484,9 @@ static void ajDesenharTela(void) {
 static const char *ajAddonFornece(int i) {
   static char b[96];
   if (NV_LOCAL && addonsui_armado() == i) return i18n("OK de novo para remover");
+#if NV_TLS_CONFERE
+  if ((!addons_sondado(i) || addons_sem_resposta(i)) && rede_certificado_recusado(addons_base(i))) return i18n(NV_LOCAL_TXT_CERT);
+#endif
   if (NV_LOCAL && addons_sem_resposta(i)) return i18n("Addon demorou ou não respondeu");
   if (!addons_sondado(i)) return i18n("conferindo o manifesto…");
   b[0] = 0;

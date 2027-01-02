@@ -248,6 +248,8 @@ static const char *const SEMCONTA_TXT[][3] = {
     "Appearance, player, home and subtitles go back to factory defaults. Add-ons, keys, lists, what you watched and this TV's settings (4K, memory, language) don't change." },
   { NV_LOCAL_TXT_SEMSRV, NV_LOCAL_TXT_SEMSRV,
     "No services connected" },
+  { NV_LOCAL_TXT_CERT, NV_LOCAL_TXT_CERT,
+    "Invalid site certificate: connection refused" },
 };
 
 // `ingles`: a terceira coluna, ou NULL quando quem traduz e a tabela de idiomas.

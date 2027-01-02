@@ -47,6 +47,9 @@ for d in icones icones-app badges selos marcas prov editorial logo poster ep ele
 done
 # Public trust roots only; never copy arbitrary PEM or token files.
 cp "$ORIGEM/discord-ca.pem" "$DESTINO/discord-ca.pem"
+# A build sem conta confere o certificado de todo site (src/tlsconf.h): as raizes vao tambem uma por
+# arquivo, que e como a libcurl da TV abre so a que precisa.
+if [ "${NUVIO_TPK_SEM_CONTA:-0}" = 1 ]; then bash tools/ca_pasta.sh "$DESTINO/discord-ca.pem" "$DESTINO/ca"; fi
 # Backdrops da home: os .jpg numerados na raiz.
 cp "$ORIGEM"/*.jpg "$DESTINO"/ 2>/dev/null || true
 [ "${NUVIO_ARTE_CINEMATIC:-0}" = "1" ] && [ -d "$ORIGEM/cinematic" ] && cp -R "$ORIGEM/cinematic" "$DESTINO/"

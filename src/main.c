@@ -3,7 +3,7 @@
 #include "arranque.h"
 #include "swapint.h"
 #include "quadroc.h"
-#include "semconta.h"   // NV_REPOUSO
+#include "semconta.h"   // NV_REPOUSO, NV_TLS_CONFERE
 #include "repouso.h"
 #include "streams.h"
 #ifdef NV_DTS_DEBUG
@@ -1669,6 +1669,12 @@ int main(int argc, char **argv) {
   }
 #endif
   rede_discord_ca(discordCa);
+#if NV_TLS_CONFERE
+  // As mesmas raizes, uma por arquivo (tools/ca_pasta.sh). Um pacote sem a pasta segue no arquivo.
+  { char pasta[4096];
+    snprintf(pasta, sizeof pasta, "%s/ca", dirArte);
+    if (!access(pasta, R_OK | X_OK)) rede_ca_pasta(pasta); }
+#endif
   rede_preparar();
   arranque_enviar();   // #317: se a sessao anterior morreu no arranque, conta isso ao servidor (1x)
 #if defined(NV_TPK) || defined(__EMSCRIPTEN__)
