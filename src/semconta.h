@@ -80,6 +80,13 @@
 // passos iguais. So aqui porque so na S95D foi medido.
 #define NV_PASSO_TELA   NV_LOCAL
 
+// EFEITOS ENXUTOS: a arte de tela cheia da Home (parada e na troca) e o cartaz sem foco saem
+// por programas que fazem por vertice a conta que os de sempre repetem em cada ponto da tela
+// (gfx.c, VS_RAMPA). MEDIDO na S95D (Mali-G51), uma tela cheia: a troca de arte de 16,2 para
+// 3,6 ms, a arte parada de 8,0 para 3,3, dezesseis cartazes de 4,8 para 2,3. Com a troca a 16 ms
+// a Home andava a 50 quadros por segundo. So aqui porque so nela foi medido.
+#define NV_EFEITO_ENXUTO NV_LOCAL
+
 // CONFERE O CERTIFICADO DE TODO SITE (tlsconf.h), menos os da rede de casa. So aqui porque so nesta
 // TV se provou que os enderecos dos addons passam; as outras builds rodam em aparelhos de 2018.
 #define NV_TLS_CONFERE  NV_LOCAL

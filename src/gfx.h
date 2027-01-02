@@ -293,7 +293,12 @@ typedef enum {
   GFX_COPIA_LANCZOS = 51,  // Lanczos3
   GFX_RCAS = 52,           // FSR 1 RCAS (sharpening after upscale)
   GFX_HDR_OUTPUT = 53,     // Final SDR UI to HDR conversion; preserves all color accuracy
-  GFX_NMODOS = 54
+  // EFEITOS ENXUTOS (NV_EFEITO_ENXUTO, semconta.h). Nao se pedem direto: gfx_rect troca por
+  // eles, na hora de desenhar, o caso comum de tres modos pesados (ver gfx.c, VS_RAMPA).
+  GFX_CHEIO_OPACO = 54,    // GFX_HERO_CHEIO parado e opaco
+  GFX_CHEIO_TROCA = 55,    // GFX_HERO_CHEIO_CAM: uma arte entrando por cima da outra
+  GFX_CARD_LISO = 56,      // GFX_CARD sem foco, sem veu e sem faixa nas bordas
+  GFX_NMODOS = 57
 } GfxModo;
 
 typedef struct {

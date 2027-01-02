@@ -598,6 +598,143 @@ static const char *FS_COVER =
   "vec2 cover(vec2 uv){ return coverAsp(uv, uTexAsp); }\n"
   "";
 
+#if NV_EFEITO_ENXUTO
+// EFEITOS ENXUTOS. Os shaders de sempre fazem em cada ponto da tela contas que sao retas: as
+// rampas do destaque (oito clamp), o recorte "cover" (com desvio) e, na troca de arte, o ruido
+// duas vezes. MEDIDO na S95D (Mali-G51, 1920x1080, glFinish por passada): GFX_HERO_CHEIO_CAM
+// 16,2 ms e GFX_HERO_CHEIO 8,0 ms, contra 1,2 ms de uma passada que so le a textura.
+//
+// Aqui a conta e feita no vertice e a GPU interpola: recorte e luz sao afins no retangulo, e as
+// rampas sao retas ENTRE AS PARADAS, entao o quad vira uma grade com um vertice em cada parada
+// (rampaX x rampaY). 1 - (ah + av - ah*av) = (1-ah)*(1-av): cada fator anda num eixo so.
+//
+// O pixel e o de sempre a menos de um nivel, e a arte sai mais certa: o `cover` antigo recebia
+// a coordenada em mediump, meio texel de erro numa arte de 1280 (ate 41 niveis num contorno).
+// Na troca, o ruido entra UMA vez no fim; o ultimo quadro dela passa a ser o da arte parada.
+//
+// FS e VS sao inteiros, sem FS_CABECA: a Mali recusa o link quando o mesmo uniform aparece nos
+// dois com precisoes diferentes.
+static const float rampaX[] = { 0.0f, 0.65f * 0.22f, 0.65f * 0.46f, 0.65f * 0.76f, 0.65f, 1.0f };
+static const float rampaY[] = { 0.0f, 0.640f, 0.748f, 0.856f, 1.0f };
+#define RAMPA_NX 6
+#define RAMPA_NY 5
+#define RAMPA_VERTS ((RAMPA_NX - 1) * (RAMPA_NY - 1) * 6)
+#define VS_COVER \
+  "highp vec2 cover(highp vec2 uv, highp float asp){\n" \
+  "  if (asp <= 0.0) return uv;\n" \
+  "  highp float ra = uAspect / asp;\n" \
+  "  if (ra > 1.0) uv.y = (uv.y - 0.5) / ra + 0.5;\n" \
+  "  else          uv.x = (uv.x - 0.5) * ra + 0.5;\n" \
+  "  return uv;\n" \
+  "}\n"
+// As paradas sao as do GFX_HERO_CHEIO (ver la). vK = (1-ah, 1-av). Tudo em highp: NV_GLSL_PREFIXO
+// poe mediump tambem no vertice, e uma parada arredondada ao meio pixel torceria a arte em volta.
+static const char *VS_RAMPA =
+  NV_GLSL_PREFIXO
+  "#ifdef GL_ES\nprecision highp float;\n#endif\n"
+  "attribute vec2 aPos;\n"
+  "uniform vec4 uRect;\n"
+  "uniform vec2 uTela;\n"
+  "uniform highp float uAspect;\n"
+  "uniform highp float uTexAsp;\n"
+  "uniform highp float uTexAspB;\n"
+  "varying highp vec2 vA;\n"
+  "varying highp vec2 vB;\n"
+  "varying highp vec2 vAmb;\n"
+  "varying mediump vec2 vK;\n"
+  VS_COVER
+  "void main(){\n"
+  "  float y = aPos.y, t = aPos.x/0.65;\n"
+  "  float av = clamp((y-0.640)/0.108,0.0,1.0)*0.35\n"
+  "           + clamp((y-0.748)/0.108,0.0,1.0)*0.40\n"
+  "           + clamp((y-0.856)/0.144,0.0,1.0)*0.25;\n"
+  "  float ah = 1.0 - clamp(t/0.22,0.0,1.0)*0.10\n"
+  "                 - clamp((t-0.22)/0.24,0.0,1.0)*0.10\n"
+  "                 - clamp((t-0.46)/0.30,0.0,1.0)*0.38\n"
+  "                 - clamp((t-0.76)/0.24,0.0,1.0)*0.42;\n"
+  "  vK = clamp(vec2(1.0 - ah, 1.0 - av), 0.0, 1.0);\n"
+  "  vA = cover(aPos, uTexAsp);\n"
+  "  vB = cover(aPos, uTexAspB);\n"
+  "  vec2 p = (uRect.xy + aPos*uRect.zw) / uTela;\n"
+  "  vAmb = vec2(p.x, 1.0 - p.y);\n"
+  "  gl_Position = vec4(p.x*2.0 - 1.0, 1.0 - p.y*2.0, 0.0, 1.0);\n"
+  "}\n";
+// O ruido e o de nv_ruido (FS_CABECA); uDither 0 = sem ruido, como la.
+#define FS_RAMPA_RUIDO \
+  "  highp float f = fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)));\n" \
+  "  gl_FragColor = vec4(c + (fract(52.9829189*f) - 0.5)*(uDither/255.0), 1.0);\n" \
+  "}\n"
+#define FS_RAMPA_CAB \
+  NV_GLSL_PREFIXO \
+  "varying highp vec2 vA;\n" \
+  "varying highp vec2 vB;\n" \
+  "varying highp vec2 vAmb;\n" \
+  "varying mediump vec2 vK;\n" \
+  "uniform sampler2D uTex;\n" \
+  "uniform sampler2D uAmb;\n" \
+  "uniform float uAmbOn;\n" \
+  "uniform vec3 uFundo;\n" \
+  "uniform float uDither;\n"
+static const char FS_CHEIO_OPACO[] =
+  FS_RAMPA_CAB
+  "void main(){\n"
+  "  vec3 bg = uAmbOn > 0.5 ? texture2D(uAmb, vAmb).rgb : uFundo;\n"
+  "  vec3 c = mix(bg, texture2D(uTex, vA).rgb, vK.x*vK.y);\n"
+  FS_RAMPA_RUIDO;
+// Os pesos das tres camadas, tirados das duas misturas em sequencia do GFX_HERO_CHEIO_CAM. Com
+// uVaza a arte que entra se apaga em alfa; sem, ela ja vem fundida na cor do fundo, que tambem
+// cobre a que sai: por isso o fator de wb muda.
+static const char FS_CHEIO_TROCA[] =
+  FS_RAMPA_CAB
+  "uniform sampler2D uTexB;\n"
+  "uniform vec4 uCor;\n"
+  "uniform float uAlfaB;\n"
+  "uniform float uVaza;\n"
+  "void main(){\n"
+  "  float k = vK.x*vK.y, wa = uCor.a*k;\n"
+  "  float wb = uAlfaB*k*(1.0 - (uVaza > 0.5 ? wa : uCor.a));\n"
+  "  vec3 bg = uAmbOn > 0.5 ? texture2D(uAmb, vAmb).rgb : uFundo;\n"
+  "  vec3 c = bg*(1.0 - wa - wb) + texture2D(uTex, vA).rgb*wa + texture2D(uTexB, vB).rgb*wb;\n"
+  FS_RAMPA_RUIDO;
+// O GFX_CARD sem foco e so a arte a 80% com os cantos. O SDF perde o ramo do miolo (la a
+// cobertura e 1 de qualquer jeito, porque o canto tem pelo menos 1 px: ver modoEnxuto).
+static const char *VS_CARD =
+  NV_GLSL_PREFIXO
+  "attribute vec2 aPos;\n"
+  "uniform vec4 uRect;\n"
+  "uniform vec2 uTela;\n"
+  "uniform float uMargem;\n"
+  "uniform vec4 uGiro;\n"
+  "uniform highp float uAspect;\n"
+  "uniform highp float uTexAsp;\n"
+  "varying highp vec2 vA;\n"
+  "varying highp vec2 vP;\n"
+  VS_COVER
+  "void main(){\n"
+  "  vec2 e = (aPos*2.0 - 1.0) * uMargem * step(0.5, min(uRect.z, uRect.w));\n"
+  "  highp vec2 a = aPos, uv = a + e / max(uRect.zw, vec2(0.5));\n"
+  "  vec2 p = uRect.xy + aPos*uRect.zw + e, dg = p - uGiro.zw;\n"   // no mesmo ponto em que o VS comum poe o anel e a sombra
+  "  p = uGiro.zw + vec2(dg.x*uGiro.x - dg.y*uGiro.y, dg.x*uGiro.y + dg.y*uGiro.x);\n"
+  "  vP = (uv - 0.5) * vec2(uAspect, 1.0);\n"
+  "  vA = cover(uv, uTexAsp);\n"
+  "  gl_Position = vec4(p.x/uTela.x*2.0 - 1.0, 1.0 - p.y/uTela.y*2.0, 0.0, 1.0);\n"
+  "}\n";
+static const char FS_CARD_LISO[] =
+  NV_GLSL_PREFIXO
+  "varying highp vec2 vA;\n"
+  "varying highp vec2 vP;\n"
+  "uniform sampler2D uTex;\n"
+  "uniform vec4 uCor;\n"
+  "uniform highp float uAspect;\n"
+  "uniform highp float uRaio;\n"
+  "uniform float uAlt;\n"
+  "void main(){\n"
+  "  vec2 q = max(abs(vP) - (vec2(0.5*uAspect, 0.5) - uRaio), 0.0);\n"
+  "  float m = clamp(0.5 - (length(q) - uRaio)*uAlt, 0.0, 1.0);\n"
+  "  gl_FragColor = vec4(texture2D(uTex, vA).rgb*0.80, m*uCor.a);\n"
+  "}\n";
+#endif
+
 static const char *FS_CORPO[GFX_NMODOS] = {
   // GFX_CARD — arte inteira com cantos e especular no foco (sem zoom nem corte)
   "uniform float uReflexo;\n"
@@ -1822,6 +1959,9 @@ static const char *FS_CORPO[GFX_NMODOS] = {
   "  }else c*=203.0/80.0;\n"
   "  gl_FragColor=vec4(c*t.a,t.a);\n"
   "}\n",
+#if NV_EFEITO_ENXUTO
+  [GFX_CHEIO_OPACO] = FS_CHEIO_OPACO, [GFX_CHEIO_TROCA] = FS_CHEIO_TROCA, [GFX_CARD_LISO] = FS_CARD_LISO,
+#endif
   [GFX_COPIA_EASU] = NV_EASU_SHADER,
   [GFX_COPIA_LANCZOS] = NV_LANCZOS_SHADER,
   [GFX_RCAS] = NV_RCAS_SHADER,
@@ -1869,8 +2009,12 @@ static const struct { int sdf, cover; } PRECISA[GFX_NMODOS] = {
   {0,0},   /* GFX_PALCO_ARTE — own anchored cover */
   {0,0},   /* GFX_COPIA_NITIDA */
   {0,0}, {0,0}, {0,0},   /* GFX_COPIA_EASU, GFX_COPIA_LANCZOS, GFX_RCAS */
-  {0,0}    /* GFX_HDR_OUTPUT */
+  {0,0},   /* GFX_HDR_OUTPUT */
+  {0,0}, {0,0},   /* GFX_CHEIO_OPACO, GFX_CHEIO_TROCA — inteiros (progInteiro) */
+  {1,0}    /* GFX_CARD_LISO — inteiro; o {1,..} liga a margem de 1 px do quad */
 };
+// Programa com FS proprio do comeco ao fim: nada do cabecalho comum entra na frente.
+static int progInteiro(int m) { return m >= GFX_CHEIO_OPACO; }
 
 static GLuint compila(GLenum tipo, const char *src) {
   GLuint s = glCreateShader(tipo);
@@ -1885,13 +2029,26 @@ static GLuint compila(GLenum tipo, const char *src) {
 // cache o link de todos juntos segurava a tela preta por 12 s. O vidro (o fragment
 // shader mais pesado) nem adiantado e: quem o desligou (o padrao) nunca o desenha.
 static GLuint vsProg;
-static int progMontarComVs(int m, GLuint vs, int proprioVs, const char *extraDef) {
-  char fonte[12000];   // cabeca + sdf/cover + corpo; o maior (camadas) passa de 6000
-  snprintf(fonte, sizeof fonte, "%s%s%s%s%s%s",
+static const char *progVs(int m) {
+#if NV_EFEITO_ENXUTO
+  if (progInteiro(m)) return m == GFX_CARD_LISO ? VS_CARD : VS_RAMPA;
+#endif
+  (void)m;
+  return VS;
+}
+#define PROG_FONTE 12000   // cabeca + sdf/cover + corpo; o maior (camadas) passa de 6000
+static void progFonte(int m, const char *extraDef, char fonte[PROG_FONTE]) {
+  if (progInteiro(m)) snprintf(fonte, PROG_FONTE, "%s", FS_CORPO[m]);
+  else snprintf(fonte, PROG_FONTE, "%s%s%s%s%s%s",
            FS_CABECA, extraDef ? extraDef : "",
            m == GFX_CARD_HERO ? "#define HERO_CARD\n" : "",
            PRECISA[m].sdf ? FS_SDF : "", PRECISA[m].cover ? FS_COVER : "",
            FS_CORPO[m == GFX_CARD_HERO ? GFX_CARD : m]);
+}
+static void progLigar(int m, GLuint p);
+static int progMontarComVs(int m, GLuint vs, int proprioVs, const char *extraDef) {
+  char fonte[PROG_FONTE];
+  progFonte(m, extraDef, fonte);
   GLuint fs = compila(GL_FRAGMENT_SHADER, fonte);
   GLuint p = glCreateProgram();
   glAttachShader(p, vs);
@@ -1907,6 +2064,11 @@ static int progMontarComVs(int m, GLuint vs, int proprioVs, const char *extraDef
     glDeleteProgram(p);
     return 0;
   }
+  progLigar(m, p);
+  return 1;
+}
+// O programa ja montado entra na tabela: onde esta cada uniform, e o valor com que nascem.
+static void progLigar(int m, GLuint p) {
   memset(&progs[m], 0, sizeof progs[m]);
   progs[m].prog = p;
   progs[m].rect = glGetUniformLocation(p, "uRect");
@@ -1970,7 +2132,6 @@ static int progMontarComVs(int m, GLuint vs, int proprioVs, const char *extraDef
   if (progs[m].amb >= 0) glUniform1i(progs[m].amb, 1);
   if (progs[m].texB >= 0) glUniform1i(progs[m].texB, 2);
   if (progs[m].vid[VID_RUIDO] >= 0) glUniform1i(progs[m].vid[VID_RUIDO], 3);
-  return 1;
 }
 static int progMontar1(int m) {
   if (m == GFX_VIDRO && gfxMaxVertTexUnits > 0) {
@@ -1981,6 +2142,9 @@ static int progMontar1(int m) {
     if (!ok && vsVid) glDeleteShader(vsVid);
     // Fallback seguro para o caminho no fragment shader se o driver recusar VS texture fetch.
   }
+#if NV_EFEITO_ENXUTO
+  if (progInteiro(m)) return progMontarComVs(m, compila(GL_VERTEX_SHADER, progVs(m)), 1, NULL);
+#endif
   return progMontarComVs(m, vsProg, 0, NULL);
 }
 
@@ -2016,6 +2180,9 @@ int gfx_aquecer_shaders(void) {
   // Primeiro o que a home ainda vai pedir e o que a pagina do titulo pede ao abrir
   // (medido); depois o de outros layouts; o resto, na ordem do enum.
   static const unsigned char ANTES[] = {
+#if NV_EFEITO_ENXUTO
+    GFX_CHEIO_OPACO, GFX_CHEIO_TROCA, GFX_CARD_LISO,
+#endif
     GFX_MARCA, GFX_HERO_CHEIO_CAM, GFX_DETALHE, GFX_VEU_CSS, GFX_LUZ, GFX_PLAY,
     GFX_VEU_CARD, GFX_AVATAR, GFX_HERO, GFX_HERO_CAM, GFX_ARTE, GFX_BRILHO_TOPO,
   };
@@ -2023,7 +2190,7 @@ int gfx_aquecer_shaders(void) {
   if (!vsProg) return 0;   // antes de gfx_iniciar
   for (i = 0; i < (int)sizeof ANTES + GFX_NMODOS; i++) {
     m = i < (int)sizeof ANTES ? ANTES[i] : i - (int)sizeof ANTES;
-    if (m == GFX_VIDRO || m >= GFX_COPIA_EASU || progs[m].prog || progFalhou[m]) continue;
+    if (m == GFX_VIDRO || (i >= (int)sizeof ANTES && m >= GFX_COPIA_EASU) || progs[m].prog || progFalhou[m]) continue;
     progAdiantando = 1;
     progDe(m);
     progAdiantando = 0;
@@ -2075,7 +2242,18 @@ int gfx_iniciar(void) {
   // Nenhum outro ponto do codigo liga GL_ARRAY_BUFFER, entao nao ha o que
   // restaurar por quadro.
   {
+#if NV_EFEITO_ENXUTO
+    // Depois do quad vem a grade das rampas (VS_RAMPA), em triangulos: mesmo buffer, mesmo atributo.
+    GLfloat quad[8 + RAMPA_VERTS * 2] = { 0,0, 1,0, 0,1, 1,1 }, *g = quad + 8;
+    for (int j = 0; j + 1 < RAMPA_NY; j++)
+      for (int i = 0; i + 1 < RAMPA_NX; i++, g += 12) {
+        const GLfloat x0 = rampaX[i], x1 = rampaX[i + 1], y0 = rampaY[j], y1 = rampaY[j + 1];
+        const GLfloat cel[12] = { x0,y0, x1,y0, x0,y1, x1,y0, x1,y1, x0,y1 };
+        memcpy(g, cel, sizeof cel);
+      }
+#else
     static const GLfloat quad[] = { 0,0, 1,0, 0,1, 1,1 };
+#endif
     GLuint vbo = 0;
     glGenBuffers(1, &vbo);
     glBindBuffer(GL_ARRAY_BUFFER, vbo);
@@ -2680,6 +2858,30 @@ void gfx_rect_furos(GfxRect r, GLuint tex, GfxModo modo, float foco,
   memcpy(subAtual, saved, sizeof saved);
 }
 
+#if NV_EFEITO_ENXUTO
+// O modo enxuto que da o mesmo pixel de `m` NESTE desenho, ou o proprio `m`. Tudo o que o enxuto
+// nao sabe fazer fica no de sempre: deslize, rampa sozinha sobre o trailer, foco, veus, faixa de
+// arte fora de proporcao, efeitos leves (ruido proprio) e canto de menos de 1 px. O bit do enxuto
+// em gfx_modos_desligados volta ao de sempre, para comparar os dois na mesma tela.
+static GfxModo modoEnxuto(GfxModo m, GfxRect r, int opaca, float foco, float parx, float raio) {
+  GfxModo n;
+  if (efeitosLeves || subAtual[0] != 0.0f || subAtual[1] != 0.0f || subAtual[2] != 1.0f || subAtual[3] != 1.0f) return m;
+  if (m == GFX_HERO_CHEIO || m == GFX_HERO_CHEIO_CAM) {
+    if (!opaca || giroOn || parx > 0.5f || gfx_desliza_atual != 0.0f) return m;
+    n = m == GFX_HERO_CHEIO ? GFX_CHEIO_OPACO : GFX_CHEIO_TROCA;
+  } else if (m == GFX_CARD) {
+    const float *v = gfx_veu_card_atual;
+    float ra = r.h > 0.0f ? r.w / r.h / (gfx_tex_aspect_atual > 0.01f ? gfx_tex_aspect_atual : 0.01f) : 1.0f;
+    if (foco > 0.004f || !blendLigado || gfx_card_veu_tela_atual > 0.5f ||
+        raio * r.h * (miniAtiva ? miniEsc : (float)telaH / NV_TELA_H) < 1.0f ||
+        (!gfx_veu_na_arte && (v[0] < 0.0f || v[1] > 0.0f || v[3] > 0.0f)) ||
+        (gfx_card_forcar_cover_atual < 0.5f && gfx_tex_aspect_atual > 0.05f && (ra < 0.80f || ra > 1.25f))) return m;
+    n = GFX_CARD_LISO;
+  } else return m;
+  if ((gfx_modos_desligados >> (unsigned)n) & 1ull) return m;
+  return progDe(n)->prog ? n : m;
+}
+#endif
 void gfx_rect(GfxRect r, GLuint tex, GfxModo modo, float foco,
               float parx, float pary, float raio,
               float cr, float cg, float cb, float ca) {
@@ -2915,6 +3117,9 @@ void gfx_rect(GfxRect r, GLuint tex, GfxModo modo, float foco,
     gfx_fill_gpu += ag;
     if (blendLigado && !comAmb && !opaco) gfx_fill_gpu_mist += ag;
   }
+#if NV_EFEITO_ENXUTO
+  modo = modoEnxuto(modo, r, comAmb || opaco, foco, parx, raio);
+#endif
   Programa *P = progDe(modo);
   if (!P->prog) return;   // o driver recusou este shader: falta um enfeite, nao o app
   if (progAtual != (int)modo) { glUseProgram(P->prog); progAtual = (int)modo; gfx_n_prog++; }
@@ -3080,6 +3285,10 @@ void gfx_rect(GfxRect r, GLuint tex, GfxModo modo, float foco,
       perftv_blur += modo == GFX_BLUR;
       perftv_glass += modo == GFX_VIDRO;
     }
+#if NV_EFEITO_ENXUTO
+    if (modo == GFX_CHEIO_OPACO || modo == GFX_CHEIO_TROCA) glDrawArrays(GL_TRIANGLES, 4, RAMPA_VERTS);
+    else
+#endif
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     if (semMistura) glEnable(GL_BLEND); }
   if (comAmb || veuAmb) {
