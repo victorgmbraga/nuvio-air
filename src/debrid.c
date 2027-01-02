@@ -1,6 +1,7 @@
 #include "debrid.h"
 #include "rede.h"
 #include "js.h"
+#include "semconta.h"   // NV_TB_RAPIDO
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -98,6 +99,27 @@ static int contaBloqueada(int q) {
       (!contaConsultada[q] || time(NULL) - contaConsultada[q] < 300);
   pthread_mutex_unlock(&contaMutex);
   return bloqueada;
+}
+
+// CONTA PREMIUM COM VENCIMENTO MARCADO vale por horas, e nao por cinco minutos (NV_TB_RAPIDO):
+// a pergunta custava de 0,4 a 1,7 s de quem aperta Reproduzir, e a resposta so muda no
+// vencimento, que ja esta na mao. Se a conta cair antes disso, a recusa do proprio pedido (401,
+// 403, PLAN_RESTRICTED) marca o servico, como sempre marcou. Ajustes > Debrid continua
+// perguntando a cada cinco minutos.
+#define CONTA_PREMIUM_VALE_S (6 * 3600)
+static int contaAindaVale(int q) {
+#if NV_TB_RAPIDO
+  time_t agora = time(NULL);
+  int vale;
+  pthread_mutex_lock(&contaMutex);
+  vale = contaEstado[q] == 1 && contaAte[q] > agora && contaConsultada[q] &&
+         agora >= contaConsultada[q] && agora - contaConsultada[q] < CONTA_PREMIUM_VALE_S;
+  pthread_mutex_unlock(&contaMutex);
+  return vale;
+#else
+  (void)q;
+  return 0;
+#endif
 }
 
 // Torrents que a busca atual achou fora de cache (debrid_fora_de_cache).
@@ -821,6 +843,321 @@ static int tbPronto(const char *r) {
       || (js_bruto(r, NULL, "download_present", b, sizeof b) && !strncmp(b, "true", 4));
 }
 
+#if NV_TB_RAPIDO
+// ---- a lista inteira de uma vez (checkcached em lote)
+//
+// Um torrent fora do TorBox so era descoberto na vez dele, a 0,9 s cada: no Black Clover T1E1
+// foram tres em fila. A mesma rota aceita ate 100 hashes num pedido so e responde em menos de
+// um segundo, entao a lista e conferida com a pagina do titulo aberta (app.c,
+// aquecerQuandoChegarem) e, para quem toca direto, no comeco da escolha (streams.c).
+//
+// A RESPOSTA SO SERVE PARA PULAR. "Fora" poupa a pergunta daquele torrent; "dentro" nao poupa
+// nada (o createtorrent com add_only_if_cached e quem decide), e o que nao se sabe segue o
+// caminho normal. Por isso resposta que nao seja a esperada nao marca nada: um "fora" errado
+// esconderia a fonte.
+#define TBD_N      256
+#define TBD_LOTE   80          // por pedido: o endereco fica em 3,4 KB
+#define TBD_VALE_S 600
+enum { TBD_PEDIDO = -2, TBD_NAO_SEI = -1, TBD_FORA = 0, TBD_DENTRO = 1 };
+static struct { char h[41]; signed char estado; time_t quando; } tbDisp[TBD_N];
+static int tbDispProx;
+static _Atomic int tbLotesNoAr;
+static pthread_mutex_t tbDispTrava = PTHREAD_MUTEX_INITIALIZER;
+typedef struct { int n; char h[TBD_LOTE][41]; } TbLote;
+
+static int tbHashOk(const char *h) {
+  return h && strlen(h) == 40 && strspn(h, "0123456789abcdefABCDEF") == 40;
+}
+static int tbDispAchar(const char *h) {          // com tbDispTrava
+  for (int i = 0; i < TBD_N; i++) if (tbDisp[i].h[0] && !strcmp(tbDisp[i].h, h)) return i;
+  return -1;
+}
+static void tbDispPor(const char *h, int estado) {   // com tbDispTrava
+  int i = tbDispAchar(h);
+  if (i < 0) { i = tbDispProx; tbDispProx = (tbDispProx + 1) % TBD_N; }
+  snprintf(tbDisp[i].h, sizeof tbDisp[i].h, "%s", h);
+  tbDisp[i].estado = (signed char)estado;
+  tbDisp[i].quando = time(NULL);
+}
+static int tbDispVerSemTrava(const char *h) {
+  time_t agora = time(NULL);
+  int i = tbDispAchar(h);
+  if (i < 0 || agora < tbDisp[i].quando || agora - tbDisp[i].quando >= TBD_VALE_S) return TBD_NAO_SEI;
+  // Pedido que nao voltou em 20 s (o prazo dele e 10) pode ser refeito.
+  if (tbDisp[i].estado == TBD_PEDIDO && agora - tbDisp[i].quando >= 20) return TBD_NAO_SEI;
+  return tbDisp[i].estado;
+}
+static int tbDispVer(const char *h) {
+  int v;
+  pthread_mutex_lock(&tbDispTrava);
+  v = tbDispVerSemTrava(h);
+  pthread_mutex_unlock(&tbDispTrava);
+  return v;
+}
+
+static int tbChave(char *dst, size_t n);
+static void *tbLoteFio(void *u) {
+  TbLote *l = u;
+  size_t tam = sizeof TB + 64 + (size_t)l->n * 41;
+  char *url = malloc(tam), *r = NULL, auth[260], k[200], b[8] = "";
+  char *tem = calloc((size_t)l->n, 1);
+  const char *cab[2] = { auth, NULL };
+  int st = 0, certo = 0, dentro = 0;
+  struct timespec t0, t1;
+  clock_gettime(CLOCK_MONOTONIC, &t0);
+  if (url && tem && tbChave(k, sizeof k)) {
+    size_t o = (size_t)snprintf(url, tam, TB "/torrents/checkcached?format=list&hash=");
+    for (int i = 0; i < l->n; i++)
+      o += (size_t)snprintf(url + o, tam - o, "%s%s", i ? "," : "", l->h[i]);
+    snprintf(auth, sizeof auth, "Authorization: Bearer %s", k);
+    r = rede_baixar_st(url, 10, cab, &st);
+    if (ok2xx(r, st)) {
+      // Lista vazia e resposta ("nenhum destes"); null, objeto ou campo ausente nao sao.
+      const char *p = js_array(r, NULL, "data");
+      certo = p != NULL || (js_bruto(r, NULL, "data", b, sizeof b) && b[0] == '[');
+      for (; p && *p == '{'; p = js_prox(js_fim(p))) {
+        char h[48] = "";
+        if (!js_texto(p, js_fim(p), "hash", h, sizeof h)) continue;
+        minusc(h);
+        for (int i = 0; i < l->n; i++) if (!tem[i] && !strcmp(l->h[i], h)) { tem[i] = 1; dentro++; break; }
+      }
+    }
+  }
+  pthread_mutex_lock(&tbDispTrava);
+  for (int i = 0; i < l->n; i++)
+    tbDispPor(l->h[i], !certo ? TBD_NAO_SEI : tem && tem[i] ? TBD_DENTRO : TBD_FORA);
+  pthread_mutex_unlock(&tbDispTrava);
+  clock_gettime(CLOCK_MONOTONIC, &t1);
+  printf("[debrid] TorBox: %d torrents conferidos de uma vez: %d em cache%s (HTTP %d, %ld ms)\n", l->n,
+         dentro, certo ? "" : ", resposta sem a lista", st,
+         (long)(t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000);
+  fflush(stdout);
+  free(r); free(url); free(tem); free(l);
+  atomic_fetch_sub(&tbLotesNoAr, 1);
+  return NULL;
+}
+static int fioSolto(void *(*f)(void *), void *u) {
+  pthread_t t;
+  if (pthread_create(&t, NULL, f, u) != 0) return 0;
+  pthread_detach(t);
+  return 1;
+}
+int debrid_tb_conferir_lote(const char *const *hashes, int n) {
+  int saiu = 0, i = 0;
+  if (!hashes || n <= 0 || debrid_tb_disponivel() != 1) return 0;
+  while (i < n) {
+    TbLote *l = calloc(1, sizeof *l);
+    if (!l) return saiu;
+    pthread_mutex_lock(&tbDispTrava);
+    for (; i < n && l->n < TBD_LOTE; i++) {
+      char h[41];
+      if (!tbHashOk(hashes[i])) continue;
+      hashMin(h, sizeof h, hashes[i]);
+      if (tbDispVerSemTrava(h) != TBD_NAO_SEI) continue;
+      tbDispPor(h, TBD_PEDIDO);
+      memcpy(l->h[l->n++], h, sizeof h);
+    }
+    pthread_mutex_unlock(&tbDispTrava);
+    if (!l->n) { free(l); continue; }
+    int m = l->n;
+    atomic_fetch_add(&tbLotesNoAr, 1);
+    if (!fioSolto(tbLoteFio, l)) { atomic_fetch_sub(&tbLotesNoAr, 1); free(l); return saiu; }
+    saiu += m;
+  }
+  return saiu;
+}
+
+// A conta, antes de alguem apertar Reproduzir. consultaMutex ja junta as duas perguntas: quem
+// apertar no meio espera a resposta desta em vez de pedir outra.
+static _Atomic int contaFioVivo;
+static void *contaFio(void *u) {
+  (void)u;
+  for (int q = 0; q < SN; q++) {
+    int tem;
+    if (q == SAD || contaAindaVale(q)) continue;
+    pthread_mutex_lock(&chaveTrava);
+    tem = chave[q][0] != 0;
+    pthread_mutex_unlock(&chaveTrava);
+    if (tem) debrid_testar_conta(q, NULL, 0, NULL, 0);
+  }
+  atomic_store(&contaFioVivo, 0);
+  return NULL;
+}
+void debrid_adiantar_conta(void) {
+  if (!debrid_ativo() || atomic_exchange(&contaFioVivo, 1)) return;
+  if (!fioSolto(contaFio, NULL)) atomic_store(&contaFioVivo, 0);
+}
+
+static void esperarMs(int ms) {
+  struct timespec t = { ms / 1000, (long)(ms % 1000) * 1000000L };
+  nanosleep(&t, NULL);
+}
+void debrid_tb_conferir_esperar(int ms) {
+  for (; ms > 0 && atomic_load(&tbLotesNoAr) > 0; ms -= 50) esperarMs(50);
+}
+
+// O createtorrent disse que nao esta: quem perguntar de novo nos proximos minutos ja sabe.
+static void tbSaiuDoCache(const char *h) {
+  pthread_mutex_lock(&tbDispTrava);
+  tbDispPor(h, TBD_FORA);
+  pthread_mutex_unlock(&tbDispTrava);
+}
+
+// ---- os arquivos do torrent, pedidos junto com o createtorrent
+//
+// O checkcached com list_files traz os arquivos com o mesmo `id` que o requestdl pede e na mesma
+// ordem do mylist: conferido em 119 torrents de uma conta de verdade (02/01/2027), sem nenhuma
+// diferenca. Vai num fio proprio, e os dois pedidos custam uma viagem. O `details` do
+// createtorrent, que traria isso na mesma resposta, foi medido e descartado: num torrent que ja
+// estava na conta, 1,0 a 1,8 s, contra 0,3 a 0,8 sem ele.
+typedef struct {
+  pthread_mutex_t trava;
+  pthread_cond_t mudou;
+  int refs, fim;
+  char *r;                                   // so resposta 2xx
+  char url[sizeof TB + 120], auth[260];
+} TbArquivos;
+static void tbArquivosSoltar(TbArquivos *a) {
+  int resta;
+  if (!a) return;
+  pthread_mutex_lock(&a->trava);
+  resta = --a->refs;
+  pthread_mutex_unlock(&a->trava);
+  if (resta) return;
+  pthread_cond_destroy(&a->mudou);
+  pthread_mutex_destroy(&a->trava);
+  free(a->r);
+  free(a);
+}
+static void *tbArquivosFio(void *u) {
+  TbArquivos *a = u;
+  const char *cab[2] = { a->auth, NULL };
+  int st = 0;
+  char *r = rede_baixar_st(a->url, 10, cab, &st);
+  if (!ok2xx(r, st)) { free(r); r = NULL; }
+  pthread_mutex_lock(&a->trava);
+  a->r = r;
+  a->fim = 1;
+  pthread_cond_broadcast(&a->mudou);
+  pthread_mutex_unlock(&a->trava);
+  tbArquivosSoltar(a);
+  return NULL;
+}
+static TbArquivos *tbArquivosPedir(const char *h) {
+  TbArquivos *a = contextoVale() ? calloc(1, sizeof *a) : NULL;
+  if (!a) return NULL;
+  pthread_mutex_init(&a->trava, NULL);
+  pthread_cond_init(&a->mudou, NULL);
+  a->refs = 2;
+  snprintf(a->url, sizeof a->url, TB "/torrents/checkcached?format=list&list_files=true&hash=%s", h);
+  snprintf(a->auth, sizeof a->auth, "Authorization: Bearer %s", chaveDoFio(STB));
+  if (!fioSolto(tbArquivosFio, a)) { a->refs = 1; tbArquivosSoltar(a); return NULL; }
+  return a;
+}
+static int tbArquivoDe(const char *r, int fileIdx) {
+  const char *files = js_array(r, NULL, "files");
+  const char *el = files ? escolherArquivo(files, fileIdx, "name", "size") : NULL;
+  return el ? (int)js_num(el, js_fim(el), "id", -1) : -1;
+}
+// O arquivo a tocar, ou -1. Espera ate `ms` pela resposta; *veio = 1 se ela trouxe a lista. O relogio
+// de parede andar sozinho so muda quanto se espera: o pedido tem prazo proprio.
+static int tbArquivosEscolher(TbArquivos *a, int fileIdx, int ms, int *veio) {
+  struct timespec ate;
+  int fid = -1;
+  if (!a) return -1;
+  clock_gettime(CLOCK_REALTIME, &ate);
+  ate.tv_sec += ms / 1000;
+  ate.tv_nsec += (long)(ms % 1000) * 1000000L;
+  if (ate.tv_nsec >= 1000000000L) { ate.tv_sec++; ate.tv_nsec -= 1000000000L; }
+  pthread_mutex_lock(&a->trava);
+  while (!a->fim && pthread_cond_timedwait(&a->mudou, &a->trava, &ate) == 0) {}
+  if (a->r && js_array(a->r, NULL, "files")) { *veio = 1; fid = tbArquivoDe(a->r, fileIdx); }
+  pthread_mutex_unlock(&a->trava);
+  return fid;
+}
+
+// ---- o automatico em duas etapas
+//
+// Eram quatro perguntas em fila (checkcached, createtorrent, mylist, requestdl), mais a da conta:
+// MEDIDO na S95D, 1,8 a 7,2 s do OK ate o link. Agora:
+//   1. createtorrent com add_only_if_cached, que ja recusa o que esta fora de cache (404
+//      DOWNLOAD_NOT_CACHED), e ao mesmo tempo a lista de arquivos (acima);
+//   2. requestdl, o link.
+//
+// O MYLIST LOGO APOS CRIAR DAVA 404 (o item ainda nao aparecia la) e o app tratava como fonte
+// ruim: foi o que fez o Home Alone recomecar com outra. Aqui ele so entra se a lista de arquivos
+// nao vier, e um 404 dele, ou do requestdl, e "ainda nao": tenta de novo em 0,3 s.
+#define TB_ARQUIVOS_MS 1500        // o que se espera por ela com o torrent ja criado
+static int resolverTBRapido(const char *infoHash, int fileIdx, char *url, unsigned n) {
+  static const int espera[] = { 300, 500, 800, 1000 };
+  char h[80], magnet[300], rota[200];
+  char *r;
+  TbArquivos *arq;
+  int st = 0, tid, fid, veio = 0, olhadas = 0, mudas = 0, tent;
+
+  hashMin(h, sizeof h, infoHash);
+  if (tbDispVer(h) == TBD_FORA) {
+    printf("[debrid] TorBox: %s fora de cache (ja conferido com a lista)\n", h);
+    return FORA;
+  }
+  arq = tbArquivosPedir(h);
+  snprintf(magnet, sizeof magnet, "magnet:?xt=urn:btih:%s", h);
+  r = tb_criar(magnet, 1, &st);
+  tid = ok2xx(r, st) ? (int)js_num(r, NULL, "torrent_id", -1) : -1;
+  if (tid < 0) {
+    int v;
+    tbArquivosSoltar(arq);
+    if (r && (contem(r, "not cached") || contem(r, "not_cached"))) {
+      printf("[debrid] TorBox: %s fora de cache (HTTP %d)\n", h, st);
+      tbSaiuDoCache(h);
+      free(r); return FORA;
+    }
+    v = falha(STB, "createtorrent", st, r); free(r); return v;
+  }
+  free(r);
+  fid = tbArquivosEscolher(arq, fileIdx, TB_ARQUIVOS_MS, &veio);
+  if (veio && fid < 0) olhadas = 2;        // nenhum video serve: o mylist confirma uma vez, e chega
+
+  for (tent = 0; fid < 0 && tent < 5 && olhadas < 3; tent++) {
+    if (tent) {
+      esperarMs(espera[tent - 1]);
+      if (!veio && (fid = tbArquivosEscolher(arq, fileIdx, 0, &veio)) >= 0) break;
+    }
+    snprintf(rota, sizeof rota, "torrents/mylist?id=%d&bypass_cache=true", tid);
+    r = get_auth(TB, rota, STB, &st);
+    if (ok2xx(r, st)) {
+      olhadas++;
+      fid = tbArquivoDe(r, fileIdx);
+    } else {
+      int v = st == 404 ? 0 : falha(STB, "mylist", st, r);
+      if (!r) mudas++;            // sem resposta nenhuma: 15 s de espera cada
+      if (v || mudas > 1 || !contextoVale()) { tbArquivosSoltar(arq); free(r); return v; }
+    }
+    free(r);
+  }
+  tbArquivosSoltar(arq);
+  if (fid < 0) { printf("[debrid] TorBox: sem video utilizavel em %s\n", h); return 0; }
+
+  // A chave vai na query (ver resolverTB): esta URL nunca vai para log.
+  for (tent = 0; ; tent++) {
+    char u[1200]; const char *cab[1] = { NULL };
+    int v;
+    snprintf(u, sizeof u, TB "/torrents/requestdl?token=%s&torrent_id=%d&file_id=%d&redirect=false",
+             chaveDoFio(STB), tid, fid);
+    st = 0;
+    r = contextoVale() ? rede_baixar_st(u, 15, cab, &st) : NULL;
+    if (ok2xx(r, st) && js_texto_raiz(r, "data", url, n)) { free(r); return 1; }
+    v = falha(STB, "requestdl", st, r); free(r);
+    if (v || tent >= (st == 404 ? 3 : st >= 500 ? 1 : 0) || !contextoVale()) return v;
+    esperarMs(espera[tent]);
+  }
+}
+#else
+int  debrid_tb_conferir_lote(const char *const *hashes, int n) { (void)hashes; (void)n; return 0; }
+void debrid_tb_conferir_esperar(int ms) { (void)ms; }
+void debrid_adiantar_conta(void) {}
+#endif
+
 // `baixar` 0: so em cache (o automatico). 1: a pessoa escolheu o torrent e o
 // TorBox deve baixar o que nao tem — sem checkcached (quem chama ja
 // perguntou) e sem add_only_if_cached. `pct` recebe o progresso quando o
@@ -831,6 +1168,9 @@ static int resolverTB(const char *infoHash, int fileIdx, char *url, unsigned n,
   char *r; int st = 0, fid = -1, tent, tid, pronto = !baixar;
   const char *files, *el;
 
+#if NV_TB_RAPIDO
+  if (!baixar) return resolverTBRapido(infoHash, fileIdx, url, n);
+#endif
   hashMin(h, sizeof h, infoHash);
   if (baixar) goto criar;
 
@@ -1346,7 +1686,7 @@ static int volta(const char *infoHash, int fileIdx, char *url, unsigned n,
     // Recusado pela conta nesta busca: nem tenta, passa ao proximo servico.
     // E o que faltava no registro 1541 — o Premiumize so era perguntado
     // depois de cada 403 do TorBox, torrent por torrent.
-    if (q != SAD) debrid_testar_conta(q, NULL, 0, NULL, 0);
+    if (q != SAD && !contaAindaVale(q)) debrid_testar_conta(q, NULL, 0, NULL, 0);
     if (atomic_load(&recusado[q]) || atomic_load(&semPlano[q])) continue;
     url[0] = 0;
     // `qb != NULL` e a escolha MANUAL (ver debrid_resolver_escolhido): o

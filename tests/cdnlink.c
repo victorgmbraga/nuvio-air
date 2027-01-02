@@ -43,6 +43,15 @@ int main(void) {
   ok(!cdnlink_origem_ok("https://cdn.example/live/index.m3u8?t=1"), "HLS playlist: no");
   ok(!cdnlink_origem_ok("https://cdn.example/manifest.mpd"), "DASH manifest: no");
   ok(!cdnlink_origem_ok("magnet:?xt=urn"), "not http: no");
+  ok(!cdnlink_origem_ok("https://nexus-040.neur.tb-cdn.st/dl/a?token=x"), "TorBox CDN (.st): already the final link");
+#ifdef NV_SEM_CONTA
+  ok(!cdnlink_origem_ok("https://nexus-176.erth.tb-cdn.earth/dl/a?token=x"), "TorBox CDN (.earth): already the final link");
+  ok(!cdnlink_origem_ok("https://nexus-001.weur.TB-CDN.cx:443/dl/a?token=x"), "TorBox CDN (.cx, any case): already the final link");
+  ok(cdnlink_origem_ok("https://tb-cdn.evil.example/dl/a"), "the name elsewhere in the host: still checked");
+  ok(cdnlink_origem_ok("https://nottb-cdn.cx/dl/a"), "another domain that ends alike: still checked");
+#else
+  ok(cdnlink_origem_ok("https://nexus-176.erth.tb-cdn.earth/dl/a?token=x"), "TorBox CDN (.earth): checked in the other builds");
+#endif
 
   ok(cdnlink_aceita(mf, redirFinal), "redirect to the TorBox CDN: accepted");
   ok(!cdnlink_aceita(mf, mf), "same link: nothing to gain");

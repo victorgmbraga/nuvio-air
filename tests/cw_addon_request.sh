@@ -24,6 +24,9 @@ pathlib.Path(sys.argv[1]).write_text(
 PY
 cc "${flags[@]}" -I"$work" tests/cw_addon_cold.c src/catalogo.c -o "$work/cold"
 "$work/cold"
+# Build sem conta (NV_FICHA_DUPLA): um titulo do IMDb retoma com a lista antecipada.
+cc "${flags[@]}" -DNV_SEM_CONTA -I"$work" tests/cw_addon_cold.c src/catalogo.c -o "$work/cold-sc"
+"$work/cold-sc"
 # Compile the actual episode publication and the Cinemeta-first call.
 python3 - "$work/publish.inc" "${DESC_SRC:-src/descoberta.c}" <<'PY'
 import pathlib, sys

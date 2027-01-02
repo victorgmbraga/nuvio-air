@@ -1,6 +1,7 @@
 // Ver cdnlink.h para o porque.
 #include "cdnlink.h"
 #include "rede.h"
+#include "semconta.h"   // NV_CDN_LIVRE
 #define NV_DUBLE_SESSAO
 #include "perfisessao.h"
 #include <pthread.h>
@@ -82,7 +83,14 @@ int cdnlink_origem_ok(const char *orig) {
   // JA E O LINK DO CDN do TorBox (o requestdl da lista de arquivos, partes.h):
   // seguir o redirecionamento so atrasava a abertura.
   { size_t L = strlen(h);
-    if (L >= 10 && !strcasecmp(h + L - 10, ".tb-cdn.st")) return 0; }
+    if (L >= 10 && !strcasecmp(h + L - 10, ".tb-cdn.st")) return 0;
+#if NV_CDN_LIVRE
+    // Os outros finais do mesmo CDN (.cx, .earth...): MEDIDO na S95D, a conferencia deles levou
+    // de 0,3 a 2,9 s e nunca redirecionou.
+    const char *tld = strrchr(h, '.');
+    if (tld && tld - h > 7 && !strncasecmp(tld - 7, ".tb-cdn", 7)) return 0;
+#endif
+  }
   return 1;
 }
 

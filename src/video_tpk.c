@@ -39,6 +39,7 @@
 #include "cdnlink.h"
 #include "debrid.h"
 #include "mkvfix.h"
+#include "semconta.h"   // NV_MKV_ANTES
 #include <SDL2/SDL.h>
 #include <math.h>
 #include <pthread.h>
@@ -46,6 +47,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 typedef void (*FnAbrir)(const char *url, const char *cabecalhos);
 typedef void (*FnSemArg)(void);
@@ -708,6 +710,17 @@ static void mfSondar(void) {
 // centenas de ms) e o player ja nasce no servidor local; sem resposta em
 // MF_ESPERA_MS, abre o link como sempre e a reabertura cedo cobre depois.
 #define MF_ESPERA_MS 4000u
+// SEM O CABECALHO LIDO, le agora (NV_MKV_ANTES). O episodio com legenda ASS abria duas vezes: a
+// sonda so saia com o player pronto, achava a legenda e reabria tudo pelo servidor local — 5 a
+// 9 s a mais, MEDIDO em tres episodios seguidos (S95D, 01/01/2027). Ler antes custa de 0,1 a
+// 0,2 s com o servidor ja acordado; a demora de acordar (ate 2,9 s) o player pagaria igual. MP4,
+// HLS e arquivo que ja se sabe nao ser MKV abrem direto, sem pedido nenhum.
+static int mfSemMatroska(const char *url) {
+  const char *fim = url ? url + strcspn(url, "?#") : "";
+  size_t n = url ? (size_t)(fim - url) : 0;
+  return fonteMp4 || mkvNaoMkv || (n > 5 && !strncasecmp(fim - 5, ".m3u8", 5)) ||
+         (n > 4 && (!strncasecmp(fim - 4, ".mpd", 4) || !strncasecmp(fim - 4, ".mp4", 4)));
+}
 static int mkvTemAss(void) {
   for (int i = 0; i < mkvN; i++)
     if (mkvFx[i].tipo == 17 && (!strcmp(mkvFx[i].codec, "S_TEXT/ASS") || !strcmp(mkvFx[i].codec, "S_TEXT/SSA") ||
@@ -722,7 +735,9 @@ static int mfEsperarAntes(const char *url, const char *cab) {
   // 403/timeout sem ele) nunca abre direto: repassa pelo servidor local do
   // mkvfix, cujo curl manda os cabecalhos em todo Range.
   int relay = cab && mkvfix_cab_fora_da_tv(cab);
-  if (!relay && (mkvEstado != 3 || !mkvTemAss())) return 0;
+  int lido = mkvEstado == 3;
+  if (!relay && lido && !mkvTemAss()) return 0;
+  if (!relay && !lido && (!NV_MKV_ANTES || mfSemMatroska(url))) return 0;
   mf.sondou = 1; mf.esperando = 1; mf.esperaDesde = SDL_GetTicks();
   snprintf(mfEspUrl, sizeof mfEspUrl, "%s", url ? url : "");
   snprintf(mfEspCab, sizeof mfEspCab, "%s", cab ? cab : "");
@@ -730,7 +745,8 @@ static int mfEsperarAntes(const char *url, const char *cab) {
   else if (relay) mkvfix_sondar_relay(hostUrl, hostCab, strcmp(urlAtual, hostUrl) ? urlAtual : NULL);
   else mkvfix_sondar(hostUrl, hostCab, strcmp(urlAtual, hostUrl) ? urlAtual : NULL);
   printf(relay ? "[mkvfix] a fonte exige cabecalho que o player da TV nao envia: abrindo pelo servidor local\n"
-              : "[mkvfix] the file has ASS/SSA subtitles: checking it before the TV opens it\n");
+         : lido ? "[mkvfix] the file has ASS/SSA subtitles: checking it before the TV opens it\n"
+                : "[mkvfix] reading the file header before the TV opens it\n");
   fflush(stdout);
   // O player anterior nao segue tocando durante a sonda (como no cdnAbrir).
   if (hParar) hParar();
@@ -755,8 +771,9 @@ static void mfBombear(void) {
       fflush(stdout);
       abrirHost(u, "");
     } else {
-      printf("[mkvfix] %s: opening the file directly\n",
-             e == MKVFIX_SONDANDO ? "no answer from the check in time" : "nothing hidden");
+      printf("[mkvfix] %s (%u ms): opening the file directly\n",
+             e == MKVFIX_SONDANDO ? "no answer from the check in time" : "nothing hidden",
+             (unsigned)(SDL_GetTicks() - mf.esperaDesde));
       fflush(stdout);
       abrirHost(mfEspUrl, mfEspCab);
     }

@@ -2139,6 +2139,26 @@ int cat_episodio_existe_final(int indice, const char *id, int t, int e) {
   return ok;
 }
 
+#if NV_FICHA_DUPLA
+int cat_episodio_toca_ja(int indice, const char *id, int t, int e) {
+  char conv[96];
+  int ok = 0;
+  if (!idbase_e_imdb(id) || t < 0 || e <= 0) return 0;
+  snprintf(conv, sizeof conv, "%.*s:%d:%d", (int)idbase_len(id), id, t, e);
+  catTravar();
+  pthread_mutex_lock(&epTrava);
+  if (episodioFaixaValidaEx(indice, id, 0)) {
+    const CatEp *v = eps + epIni[indice];
+    int q = epQtd[indice];
+    for (int i = 0; i < q; i++)
+      if (v[i].temporada == t && v[i].episodio == e) { ok = !strcmp(v[i].vid, conv); break; }
+  }
+  pthread_mutex_unlock(&epTrava);
+  pthread_mutex_unlock(&pubTrava);
+  return ok;
+}
+#endif
+
 int cat_episodio_por_tvdb(int indice, const char *id, int tvdb, int *t, int *e) {
   int ok = 0, mt = 0, me = 0;
   catTravar();

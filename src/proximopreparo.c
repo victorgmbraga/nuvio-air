@@ -21,12 +21,16 @@ typedef struct {
   AddonsConsulta *addons;
   StreamPreparo *fontes;
   Stream *metadados;
-  int n, indice, resultado, renovou, bufferTentou, continuar;
+  int n, indice, resultado, renovou, bufferTentou, continuar, parcial;
   int catalogo, temporada, episodio;
   char atual[64], alvo[64];
   Stream escolhida;
   FonteFalhaSessao *politica;
   Uint32 metadadosEm, resolvidaEm;
+#if NV_PROXIMO_PRONTO
+  Uint32 inicio;
+  int avisado;
+#endif
   unsigned token;
 } ProximoJob;
 
@@ -59,7 +63,7 @@ static int mesmoEscopo(const FontecacheEscopo *a, const FontecacheEscopo *b) {
 }
 static int contextoAtual(const ProximoJob *j) {
   FontecacheEscopo atual;
-  if (!j || cancelado((void *)j) || !ajustes_fonte_precarregar() || ajustes_fonte_manual()) return 0;
+  if (!j || cancelado((void *)j) || !proximopreparo_ligado() || ajustes_fonte_manual()) return 0;
   addons_capturar_escopo(&atual);
   return mesmoEscopo(&atual, &j->escopo) && addons_consulta_atual(j->addons) &&
          j->configuracao == stream_preparo_config_atual();
@@ -88,8 +92,14 @@ static void *trabalhar(void *u) {
   ProximoJob *j = u;
   int estado = atomic_load_explicit(&j->estado, memory_order_acquire);
   if (estado == PP_METADADOS) {
+#if NV_PROXIMO_PRONTO
+    // Um addon mudo nao custa o preparo inteiro: a escolha normal tambem decide sem ele.
+    j->n = cancelado(j) ? -1 : addons_consulta_consultar_parcial(j->addons, j->alvo, "series",
+                                 FONTECACHE_FIOS, cancelado, j, &j->metadados, &j->parcial);
+#else
     j->n = cancelado(j) ? -1 : addons_consulta_consultar(j->addons, j->alvo, "series",
                                                        FONTECACHE_FIOS, cancelado, j, &j->metadados);
+#endif
     j->metadadosEm = SDL_GetTicks();
     atomic_store_explicit(&j->estado, PP_META_PRONTA, memory_order_release);
   } else {
@@ -99,6 +109,11 @@ static void *trabalhar(void *u) {
       if (!ok && !cancelado(j)) j->continuar = 1;
       j->resultado = ok;
     } else {
+#if NV_PROXIMO_PRONTO && NV_TB_RAPIDO
+      int q = 0;
+      const Stream *l = stream_preparo_lista(j->fontes, &q);
+      stream_conferir_lista(l, q);      // quais o TorBox tem: o resolvedor nao gasta pedido com os outros
+#endif
       j->resultado = stream_preparo_resolver(j->fontes, cancelado, j, &j->escolhida,
                                             &j->indice, &j->politica);
     }
@@ -138,7 +153,7 @@ int proximopreparo_agendar(int catalogo, int t, int e, const char *atual,
   if (!atual || !*atual || !alvo || !*alvo || !strcmp(atual, alvo) ||
       strlen(atual) >= sizeof ((ProximoJob *)0)->atual ||
       strlen(alvo) >= sizeof ((ProximoJob *)0)->alvo || !escopo || t < 0 || e < 1 ||
-      !ajustes_fonte_precarregar() || ajustes_fonte_manual()) return 0;
+      !proximopreparo_ligado() || ajustes_fonte_manual()) return 0;
   if (proximo && !strcmp(proximo->atual, atual) && !strcmp(proximo->alvo, alvo) &&
       contextoAtual(proximo)) return 1;
   proximopreparo_cancelar();
@@ -157,6 +172,9 @@ int proximopreparo_agendar(int catalogo, int t, int e, const char *atual,
   snprintf(j->alvo, sizeof j->alvo, "%s", alvo);
   if (!j->addons || !contextoAtual(j)) { soltar(j); return 0; }
   proximo = j;
+#if NV_PROXIMO_PRONTO
+  j->inicio = SDL_GetTicks();
+#endif
   Uint32 idade = 0;
   int cache = fontecache_vod_pegar(alvo, "series", "", escopo, &j->metadados, &j->n, &idade);
   if (cache == FC_ACERTO && j->metadados && j->n > 0) {
@@ -181,8 +199,13 @@ static void prepararVideo(ProximoJob *j) {
   (void)j;
 #endif
 }
+// SEM BUFFER O LINK TEM DE DURAR OS CREDITOS: ele fica pronto um minuto antes da janela, e os 45 s
+// abaixo (pensados para quem tem o video ja baixado) venceriam antes do primeiro OK possivel. O do
+// TorBox vale horas; dez minutos cobrem os creditos e uma pausa.
+#define PP_LINK_VALE_MS (10u * 60u * 1000u)
 static int fonteVale(const ProximoJob *j, Uint32 agora, int bufferPronto) {
   Uint32 idade = agora - j->resolvidaEm;
+  if (NV_PROXIMO_PRONTO) return idade < PP_LINK_VALE_MS;
   return bufferPronto ? idade < FA_BUFFER_VALE_MS : idade < FA_PREPARADA_VALE_MS &&
          (j->escolhida.infoHash[0] || agora - j->metadadosEm < FA_LINK_VALE_MS);
 }
@@ -213,8 +236,9 @@ void proximopreparo_passo(const char *atual) {
     if (j->n <= 0 || !j->metadados) { liberarProximo(0); return; }
     // A resposta completa e opcionalmente reaproveitada pela busca real. O
     // cache pode recusá-la pelo teto; o snapshot abaixo conserva TODA a lista.
-    fontecache_vod_guardar(j->alvo, "series", "", &j->escopo,
-                           j->metadados, j->n, j->metadadosEm);
+    if (!j->parcial)
+      fontecache_vod_guardar(j->alvo, "series", "", &j->escopo,
+                             j->metadados, j->n, j->metadadosEm);
     j->fontes = stream_preparo_criar_alvo(j->metadados, j->n, -1, j->alvo);
     free(j->metadados); j->metadados = NULL;
     // A fronteira de conta pode ocorrer durante a captura do resolvedor.
@@ -228,6 +252,15 @@ void proximopreparo_passo(const char *atual) {
       proximopreparo_cancelar(); return;
     }
     if (j->continuar && continuarEscolha(j)) return;
+#if NV_PROXIMO_PRONTO
+    if (!j->avisado) {
+      j->avisado = 1;
+      printf("[fonte] proximo episodio %s: %s em %u ms, lista com %d%s\n", j->alvo,
+             j->resultado == 1 ? "link pronto" : "nenhuma fonte serve",
+             (unsigned)(j->resolvidaEm - j->inicio), j->n, j->parcial ? " (faltou addon)" : "");
+      fflush(stdout);
+    }
+#endif
 #ifdef NV_ANDROID
     if (j->token) {
       int nativo = player_precarregar_estado(j->token);
@@ -318,6 +351,12 @@ int proximopreparo_consumir(const char *alvo, ProximoPreparoResultado *saida) {
   // Um buffer real tem idade limitada propria. Fora dele, a URL assinada do
   // addon conserva sua idade original; native hash resolvido tem idade nova.
   int vale = fonteVale(j, agora, bufferPronto);
+#if NV_PROXIMO_PRONTO
+  // SO O LINK PRONTO SERVE AQUI. Vencido, ou sem nenhuma fonte boa naquela hora (rede caida, TorBox
+  // fora), quem abre e o caminho de sempre, que pergunta tudo de novo e chega na mesma fonte. A
+  // politica ja gasta (abaixo) iria para a SEGUINTE da fila, ou nao tentaria nenhuma.
+  if (!vale || j->resultado != 1) { proximopreparo_cancelar(); return 0; }
+#endif
   if (!vale) {
     cancelarToken(j);
     if (j->resultado == 1) {

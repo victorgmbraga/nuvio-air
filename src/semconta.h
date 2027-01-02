@@ -96,6 +96,37 @@
 // TV se provou que os enderecos dos addons passam; as outras builds rodam em aparelhos de 2018.
 #define NV_TLS_CONFERE  NV_LOCAL
 
+// ABRIR MAIS DEPRESSA. MEDIDO na S95D em 01/01/2027, do OK ate a imagem: 6,6 a 14,9 s num filme,
+// 15 a 26 s num episodio. So aqui porque so nela foi medido. Cada parte tem a sua chave:
+//   NV_TB_RAPIDO   o TorBox responde em 2 etapas e nao em 4 ou 5 (debrid.c), e a lista inteira
+//                  de fontes e conferida de uma vez, com a pagina do titulo aberta. Um torrent fora
+//                  do TorBox custava 0,9 s cada, e o mylist logo apos criar as vezes dava 404 e o
+//                  app desistia da fonte (Home Alone: recomecou com outra, 4 s perdidos).
+//   NV_MKV_ANTES   o cabecalho do arquivo e lido ANTES de o player abrir, e nao depois: era assim
+//                  que o episodio com legenda ASS abria duas vezes (video_tpk.c, 5 a 9 s).
+//   NV_CDN_LIVRE   nenhum servidor do TorBox e conferido antes de abrir (cdnlink.c). A conferencia
+//                  procura um redirecionamento, e o link que o TorBox da ja e o final: 0,3 a 2,9 s
+//                  para nada. So os de final .st estavam isentos.
+//   NV_PROXIMO_PRONTO  o link do proximo episodio e pedido um minuto antes da janela dele, e fica
+//                  pronto para o OK (proximopreparo.c). No Android e o ajuste "Fazer buffer"; aqui
+//                  so o link, sem baixar o video.
+//   NV_RETOMA_EXATA  o video volta no segundo em que parou, e nao no comeco do ponto percentual
+//                  (player.c): voltava 26 s num filme de 2h45 e 56 s noutro.
+//   NV_DNS_LEMBRA  o endereco de cada site vale meia hora, e nao um minuto (rede.c): 1 consulta em
+//                  12 levava 2 s, o prazo fixo da biblioteca quando a resposta se perde.
+//   NV_FICHA_DUPLA a ficha do titulo e pedida ao mesmo tempo ao catalogo do Nuvio (em portugues, de
+//                  0,3 a 8 s na primeira vez) e ao Cinemeta (em ingles, 0,03 s): a lista de episodios
+//                  aparece com o primeiro, o portugues entra por cima mesmo atrasado (metaprov.c,
+//                  descoberta.c) e retomar um episodio nao espera por ele (app.c). Era um depois do
+//                  outro: 5 s de pagina vazia e, passando disso, o titulo em ingles por seis horas.
+#define NV_TB_RAPIDO      NV_LOCAL
+#define NV_MKV_ANTES      NV_LOCAL
+#define NV_CDN_LIVRE      NV_LOCAL
+#define NV_PROXIMO_PRONTO NV_LOCAL
+#define NV_RETOMA_EXATA   NV_LOCAL
+#define NV_DNS_LEMBRA     NV_LOCAL
+#define NV_FICHA_DUPLA    NV_LOCAL
+
 // Textos novos, de telas que so esta build tem. As frases que falavam da conta sao
 // trocadas em i18n() (semconta_textos.h).
 #define NV_LOCAL_TXT_NOVO   "Cole o link do manifest.json do addon. Com \"Digitar pelo celular\" dá para colar vários de uma vez, separados por espaço."

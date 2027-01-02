@@ -10,6 +10,7 @@ void wsenvio_podar_addon(const char *base) { (void)base; }
 #include <string.h>
 #include <unistd.h>
 #include "stub_perfisessao.h"
+#include "rede.h"
 #include "../src/fontecache.c"
 
 // Regional provider discovery has its own harness; keep this cache fixture
@@ -51,8 +52,16 @@ char *rede_baixar_st(const char *url, int seconds, const char *const *headers, i
   (void)headers; char *body = rede_baixar(url, seconds);
   if (status) *status = body ? 200 : 0; return body;
 }
+char *rede_baixar_medido_controle(const char *url, int segundos, const char *const *cabecalhos,
+                                  const RedeControle *controle, RedeMedida *medida) {
+  char *corpo = rede_baixar(url, segundos);
+  (void)cabecalhos; (void)controle;
+  if (medida) { memset(medida, 0, sizeof *medida); medida->status = corpo ? 200 : 0; }
+  return corpo;
+}
 char *rede_baixar(const char *url, int timeout) {
   (void)timeout;
+  if (strstr(url, "/manifest.json")) return NULL;   // a busca sonda o addon antes; sem resposta, tenta assim mesmo
   assert(strstr(url, "/stream/") && strstr(url, ".json"));
   atomic_fetch_add(&pedidos, 1);
   if (strstr(url, "erro.invalid")) return NULL;

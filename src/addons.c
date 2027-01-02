@@ -3699,8 +3699,9 @@ static void *fioExtraCapturado(void *u) {
   }
   return NULL;
 }
-int addons_consulta_consultar(const AddonsConsulta *snapshot, const char *id, const char *tipo,
-                              int fios, int (*cancelado)(void *), void *ctx, void *saida) {
+// `faltou` NULL: so a lista completa serve. Senao, ver addons_consulta_consultar_parcial.
+static int consultarCapturada(const AddonsConsulta *snapshot, const char *id, const char *tipo,
+                              int fios, int (*cancelado)(void *), void *ctx, void *saida, int *faltou) {
   Stream **out = saida;
   if (!out) return -1;
   *out = NULL;
@@ -3732,15 +3733,17 @@ int addons_consulta_consultar(const AddonsConsulta *snapshot, const char *id, co
   if (snapshot->n && !vivos) fioConsultaCapturada(&c);
   for (int i = 0; i < vivos; i++) pthread_join(f[i], NULL);
   for (int i = 0; i < snapshot->nExtras; i++) if (extraVivo[i]) pthread_join(fe[i], NULL);
-  int total = 0, incompleta = cancelaConsultaCapturada(&c);
+  int total = 0, cancelou = cancelaConsultaCapturada(&c), incompleta = cancelou;
   for (int i = 0; i < snapshot->n; i++) {
     if (!c.baldes[i].respondeu) incompleta = 1;
     if (c.baldes[i].n > 0) total += c.baldes[i].n;
   }
   for (int i = 0; i < snapshot->nExtras; i++) {
     if (atomic_load(&extras[i].incompleta)) incompleta = 1;
+    if (extras[i].n > 0 && !extras[i].fontes) extras[i].n = 0;
     if (extras[i].n > 0) total += extras[i].n;
   }
+  if (faltou) { *faltou = incompleta; incompleta = cancelou; }
   Stream *resultado = !incompleta && total ? malloc((size_t)total * sizeof *resultado) : NULL;
   if (total && !resultado) incompleta = 1;
   int n = 0;
@@ -3764,6 +3767,19 @@ int addons_consulta_consultar(const AddonsConsulta *snapshot, const char *id, co
   if (incompleta) { free(resultado); return -1; }
   *out = resultado; return n;
 }
+int addons_consulta_consultar(const AddonsConsulta *snapshot, const char *id, const char *tipo,
+                              int fios, int (*cancelado)(void *), void *ctx, void *saida) {
+  return consultarCapturada(snapshot, id, tipo, fios, cancelado, ctx, saida, NULL);
+}
+#if NV_PROXIMO_PRONTO
+int addons_consulta_consultar_parcial(const AddonsConsulta *snapshot, const char *id, const char *tipo,
+                                      int fios, int (*cancelado)(void *), void *ctx, void *saida,
+                                      int *faltou) {
+  int f = 0, n = consultarCapturada(snapshot, id, tipo, fios, cancelado, ctx, saida, &f);
+  if (faltou) *faltou = f;
+  return n;
+}
+#endif
 
 // Contagens da LISTA (nao da consulta), para "nao ha a quem perguntar".
 // Contagens da LISTA (nao da consulta), para "nao ha a quem perguntar".

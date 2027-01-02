@@ -24,6 +24,7 @@
 //   3. Parado alguns segundos, eles somem sozinhos — mas nao enquanto o video
 //      esta pausado. Pausado sem controles o usuario fica olhando um quadro
 //      congelado sem saber o que houve.
+#include "semconta.h"   // NV_RETOMA_EXATA
 #include "mediaurl.h"
 #include "horafmt.h"
 #include "player.h"
@@ -877,9 +878,14 @@ static long tmdbDoTocando(int *tt, int *te) {
   }
   return 0;
 }
-#ifdef NV_ANDROID
+#if defined(NV_ANDROID) || NV_RETOMA_EXATA
 static double retomarSeg;
+#endif
+#ifdef NV_ANDROID
 static int retomadaNaPreparacao;
+#endif
+#if NV_RETOMA_EXATA
+static double retomarDur;      // a duracao gravada junto de retomarSeg
 #endif
 // "Assistir do comeco" (issue #46): trava da sessao, armada por
 // player_do_inicio depois de player_abrir. Tem de sobreviver as CHAMADAS
@@ -1081,10 +1087,30 @@ double player_regra_retomada_inicial(double posSalva, double durSalva,
   // arredondamento e dado velho/novo: espera a duracao do pipeline.
   return fabs(pct - percentual) < 1.0 ? posSalva : 0.0;
 }
+#if NV_RETOMA_EXATA
+double player_regra_ponto_retomada(double posSalva, double durSalva, double durFonte, int percentual) {
+  if (!(posSalva > 0.0) || !(durSalva > 1.0)) return durFonte * percentual / 100.0;
+  if (posSalva < durFonte && fabs(durFonte - durSalva) <= durSalva * 0.01) return posSalva;
+  return durFonte * posSalva / durSalva;
+}
+#endif
+// O seek da retomada, com a duracao `d` desta fonte ja conhecida.
+static double pontoDaRetomada(double d) {
+  if (retomarFonteSeg >= 0.0) return retomarFonteSeg;
+#if NV_RETOMA_EXATA
+  double s = player_regra_ponto_retomada(retomarSeg, retomarDur, d, retomarPct);
+  printf("[player] retomada em %.1f s (parou em %.1f de %.0f; esta fonte tem %.0f)\n", s, retomarSeg,
+         retomarSeg > 0.0 ? retomarDur : 0.0, d);
+  fflush(stdout);
+  return s;
+#else
+  return d * retomarPct / 100.0;
+#endif
+}
 void player_do_inicio(void) {
   retomarFonteSeg = -1.0;
   semRetomada = 1; retomarPct = 0; baseTocou = 0;
-#ifdef NV_ANDROID
+#if defined(NV_ANDROID) || NV_RETOMA_EXATA
   retomarSeg = 0.0;
 #endif
 }
@@ -1113,15 +1139,19 @@ void player_definir_episodio(int t, int e) {
       (strcmp(c->tipo,"series") || (t==c->temporada && e==c->episodio) ||
        (c->tvdbEp > 0 && cat_episodio_tvdb &&
         cat_episodio_tvdb(idxAtual(), c->imdb, t, e) == c->tvdbEp))) retomarPct=c->progresso;
-#ifdef NV_ANDROID
+#if defined(NV_ANDROID) || NV_RETOMA_EXATA
   retomarSeg = 0.0;
   if (c && retomarPct > 0) {
     char chave[48]; ProgRegistro r;
     int serie = !strcmp(c->tipo, "series");
     prog_chave(chave, sizeof chave, c->imdb, serie ? t : 0, serie ? e : 0);
-    if (prog_por_chave(chave, &r))
+    if (prog_por_chave(chave, &r)) {
       retomarSeg = player_regra_retomada_inicial(r.posSeg, r.durSeg,
                                                 retomarPct, ajustes_cw_concluido());
+#if NV_RETOMA_EXATA
+      retomarDur = r.durSeg;
+#endif
+    }
   }
 #endif
   if (t != baseT || e != baseE) {
@@ -1945,6 +1975,8 @@ void player_abrir(int indiceCatalogo, const char *url) {
   abertoEm = SDL_GetTicks(); medirAbertura = 1; tocouMedido = 0; loadEm = 0;
 #ifdef NV_ANDROID
   retomarSeg = 0.0; retomadaNaPreparacao = 0;
+#elif NV_RETOMA_EXATA
+  retomarSeg = 0.0;
 #endif
   botao = PLR_PLAY;
   memset(focoB, 0, sizeof focoB);
@@ -4811,14 +4843,14 @@ void player_atualizar(float dt, Uint32 agora) {
             fflush(stdout);
           }
           marco("abrir: seek para o ponto salvo");
-          video_buscar(retomarFonteSeg >= 0.0 ? retomarFonteSeg : d * retomarPct / 100.0);
+          video_buscar(pontoDaRetomada(d));
         }
       }
 #else
       retomadaAplicada=1;
       if(retomarFonteSeg>=0.0 || retomarPct>0) {
         marco("abrir: seek para o ponto salvo");
-        video_buscar(retomarFonteSeg >= 0.0 ? retomarFonteSeg : d*retomarPct/100.0);
+        video_buscar(pontoDaRetomada(d));
       }
 #endif
     }

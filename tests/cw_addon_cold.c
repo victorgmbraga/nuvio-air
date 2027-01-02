@@ -32,8 +32,59 @@ int prox_seguinte(const CatItem *c, const CatEp *v, int n, int p, long long now,
   (void)c; (void)v; (void)n; (void)p; (void)now; (void)out;
   assert(0 && "unfinished CW must resume its current episode"); return 0;
 }
+#if NV_FICHA_DUPLA
+// A regra de app.c; aqui so o que ela pergunta e dublado.
+static int fichasSoDasDuas = 1;
+static int cwTocaJa(int k, const CatItem *c, int t, int e) {
+  return cat_episodio_existe_final(k, c->imdb, t, e) ||
+         (fichasSoDasDuas && cat_episodio_toca_ja(k, c->imdb, t, e));
+}
+#endif
 #include "cold-router.inc"
+#if NV_FICHA_DUPLA
+static void retomarComListaAntecipada(void) {
+  CatItem c = {0};
+  CatEp ep = {0};
+  strcpy(c.imdb, "tt1234567"); strcpy(c.tipo, "series");
+  c.temporada = 2; c.episodio = 5; c.progresso = 42;
+  cat_definir_tudo(&c, 1, NULL, 0);
+  requests = metadata = cwEspera = 0;
+  cold_open(); cold_wait();
+  assert(cwEspera == 2 && !requests);
+  // A lista do Cinemeta aparece, ainda provisoria: outro episodio nao serve.
+  ep.temporada = 2; ep.episodio = 4; strcpy(ep.vid, "tt1234567:2:4");
+  c.epsParciais = 1;
+  cat_atualizar_item(0, &c);
+  cat_definir_episodios(0, &ep, 1);
+  cold_wait(); assert(cwEspera == 2 && !requests);
+  ep.episodio = 5; strcpy(ep.vid, "tt1234567:2:5");
+  cat_definir_episodios(0, &ep, 1);
+  fichasSoDasDuas = 0;                       // um addon de fichas pode trazer outros ids
+  cold_wait(); assert(cwEspera == 2 && !requests);
+  fichasSoDasDuas = 1;
+  cold_wait();
+  assert(requests == 1 && !cwEspera && !strcmp(requested, "tt1234567:2:5"));
+  cold_open();                               // com ela na tela, o OK ja toca
+  assert(requests == 2 && !cwEspera);
+  // Episodio terminado: o proximo continua esperando a lista final.
+  c.progresso = 100;
+  cat_atualizar_item(0, &c);
+  cold_open(); assert(cwEspera == 1 && requests == 2);
+  cold_wait(); assert(cwEspera == 1 && requests == 2);
+  // Id de outro espaco nunca usa a antecipada.
+  strcpy(c.imdb, "kitsu:7442"); c.progresso = 42; strcpy(ep.vid, "kitsu:7442:5");
+  cat_definir_tudo(&c, 1, NULL, 0);
+  cat_definir_episodios(0, &ep, 1);
+  cold_open(); cold_wait();
+  assert(cwEspera == 2 && requests == 2);
+  puts("PASS sem conta: retomar nao espera a lista final");
+}
+#endif
 int main(void) {
+#if NV_FICHA_DUPLA
+  retomarComListaAntecipada();
+  return 0;
+#endif
   const char *ids[] = {"tmdb:123", "kitsu:7442", "tt1234567"};
   for (int i = 0; i < 3; i++) {
     CatItem c = {0}; strcpy(c.imdb, ids[i]); strcpy(c.tipo, "series");

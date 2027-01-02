@@ -290,7 +290,7 @@ static void prepararProximo(int ehSerie, double resta) {
     proximopreparo_cancelar(); return;
   }
   addons_capturar_escopo(&escopo);
-  int video = ajustes_fonte_precarregar() && !ajustes_fonte_manual();
+  int video = proximopreparo_ligado() && !ajustes_fonte_manual();
   if ((!ajustes_fonte_preparar() && !video) || ((preTentou || preVideoTentou) &&
       (escopo.geracao != preEscopo.geracao || escopo.addons != preEscopo.addons ||
        escopo.perfil != preEscopo.perfil || escopo.sessao != preEscopo.sessao ||

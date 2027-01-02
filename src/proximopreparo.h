@@ -2,6 +2,16 @@
 #define NV_PROXIMOPREPARO_H
 
 #include "fontecache.h"
+#include "semconta.h"   // NV_PROXIMO_PRONTO
+
+// LIGADO? No Android quem diz e o ajuste "Fazer buffer", porque la o video tambem e baixado. Na build
+// sem conta vai sempre, e so o LINK fica pronto: uma busca nos addons e a fonte resolvida no debrid,
+// feitas um minuto antes da janela do proximo episodio. Exige ajustes.h em quem usa.
+#if NV_PROXIMO_PRONTO
+#define proximopreparo_ligado() 1
+#else
+#define proximopreparo_ligado() ajustes_fonte_precarregar()
+#endif
 
 // A proxima reproducao tem uma lista e um orcamento proprios. Nada daqui
 // instala streams, abre o player, troca legendas ou escreve progresso.

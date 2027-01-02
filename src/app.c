@@ -333,6 +333,16 @@ static int cwEspera;
 static CatItem cwEsperaItem;
 static Uint32 cwEsperaDesde;
 #define CW_ESPERA_MS 15000u
+#if NV_FICHA_DUPLA
+// RETOMAR SEM ESPERAR O PORTUGUES. A lista que aparece antes (metaprov.h) ja tem o
+// episodio, e num titulo do IMDb o pedido de fontes e o mesmo "tt:T:E" da final. So
+// um addon de fichas traria outros ids: com um ligado, espera a final. O PROXIMO
+// (cwEspera 1) sempre espera: cada site divide as temporadas do seu jeito.
+static int cwTocaJa(int k, const CatItem *c, int t, int e) {
+  return cat_episodio_existe_final(k, c->imdb, t, e) ||
+         (desc_fichas_so_das_duas() && cat_episodio_toca_ja(k, c->imdb, t, e));
+}
+#endif
 static pthread_t fioFonte;
 static int fioFonteVivo;                  // 0 = canal escolheu sem o fio
 static _Atomic int fonteEscolhida = -2;   // release/acquire entre verificacao e UI
@@ -2380,7 +2390,10 @@ static void prepararAoAbrir(void) {
 // Next e uma intencao explicita (botao ou contagem que ja disparou). Enquanto
 // o worker independente termina, o episodio atual continua sendo o dono do
 // video/progresso; nunca resolve a mesma escolha outra vez no caminho frio.
-static struct { int tem, titulo, t, e, apontar; unsigned geracao; uint64_t sessaoPerfil; char atual[64], alvo[64]; } proximoIntento;
+static struct { int tem, titulo, t, e, apontar; unsigned geracao; uint64_t sessaoPerfil; char atual[64], alvo[64]; Uint32 desde; } proximoIntento;
+// Quanto o Next espera o preparo em curso, na build sem conta: um addon mudo o segura por ate 24 s, e a
+// escolha normal decide sem ele em 5. Nas outras builds a espera e a de sempre, sem limite.
+#define PROXIMO_ESPERA_MS 6000u
 // 1 quando a escolha em curso e a do Next com uma fonte tocando para seguir
 // (bingeGroup); *prov recebe o add-on dela.
 static int escolhaDoNext(const char *base, char *prov, unsigned tam) {
@@ -2410,8 +2423,10 @@ static void abrirProximoEpisodio(int t, int e, int apontar) {
     return;
   }
   if (!pronta && proximopreparo_em_curso(alvo)) {
-    if (!proximoIntento.tem || strcmp(proximoIntento.alvo, alvo))
-      player_toast(i18n("Abrindo fonte"), 1500);
+    if (!proximoIntento.tem || strcmp(proximoIntento.alvo, alvo)) {
+      player_toast(i18n("Abrindo fonte"), NV_PROXIMO_PRONTO ? PROXIMO_ESPERA_MS : 1500);
+      proximoIntento.desde = SDL_GetTicks();
+    }
     proximoIntento.tem = 1; proximoIntento.titulo = titulo;
     proximoIntento.t = t; proximoIntento.e = e; proximoIntento.apontar = apontar;
     proximoIntento.geracao = proximopreparo_geracao();
@@ -2524,6 +2539,12 @@ static void proximoPreparoPasso(void) {
     player_episodio_pedido_liberar();
   } else if (!proximopreparo_em_curso(proximoIntento.alvo))
     abrirProximoEpisodio(proximoIntento.t, proximoIntento.e, proximoIntento.apontar);
+  else if (NV_PROXIMO_PRONTO && SDL_GetTicks() - proximoIntento.desde > PROXIMO_ESPERA_MS) {
+    printf("[fonte] proximo episodio: preparo demorou, abrindo pelo caminho de sempre\n");
+    fflush(stdout);
+    proximopreparo_cancelar();
+    abrirProximoEpisodio(proximoIntento.t, proximoIntento.e, proximoIntento.apontar);
+  }
 }
 // AQUECER CONEXOES (aquecer.h). Sem efeito no .wgt (o navegador cuida das dele).
 // Na pagina do titulo: a API do debrid; quando a lista de fontes chega ou cresce:
@@ -2535,6 +2556,9 @@ static void aquecerAoAbrirTitulo(void) {
   if (!ajustes_fonte_aquecer()) return;
   n = debrid_origens(api, 4);
   if (n > 0) aquecer_pedir(api, n);
+#if NV_TB_RAPIDO
+  debrid_adiantar_conta();      // a pergunta que o Play faria antes de resolver a fonte
+#endif
 #endif
 }
 static void aquecerQuandoChegarem(void) {
@@ -2551,6 +2575,9 @@ static void aquecerQuandoChegarem(void) {
     int k, q = stream_urls_para_aquecer(u, 6);
     for (k = 0; k < q; k++) p[k] = u[k];
     if (q > 0) aquecer_pedir(p, q);
+#if NV_TB_RAPIDO
+    stream_conferir_em_lote();  // quais torrents da lista o TorBox tem
+#endif
   }
 #endif
 }
@@ -5742,8 +5769,12 @@ void app_atualizar(float dt, Uint32 agora) {
           }
         }
         if (tocar && cw && !strcmp(cw->tipo, "series") &&
+#if NV_FICHA_DUPLA
+            !cwTocaJa(cat_indice_titulo(cw->imdb, it.indice), cw, cwTocarT, cwTocarE)) {
+#else
             !cat_episodio_existe_final(cat_indice_titulo(cw->imdb, it.indice),
                                       cw->imdb, cwTocarT, cwTocarE)) {
+#endif
           cwEsperaItem = *cw;
           cwEsperaDesde = SDL_GetTicks();
           cwEspera = 2; // Resume the current episode once metadata publishes its video ID.
@@ -5783,9 +5814,14 @@ void app_atualizar(float dt, Uint32 agora) {
       cwEspera = 0; cwTocarT = cwTocarE = 0;
     } else {
       int k = cat_indice_titulo(cwEsperaItem.imdb, detail_indice());
+#if NV_FICHA_DUPLA
+      if (cwEspera == 2 ? cwTocaJa(k, &cwEsperaItem, cwEsperaItem.temporada, cwEsperaItem.episodio)
+                        : cat_episodios_finais(k, cwEsperaItem.imdb)) {
+#else
       if (cat_episodios_finais(k, cwEsperaItem.imdb) &&
           (cwEspera != 2 || cat_episodio_existe_final(k, cwEsperaItem.imdb,
                              cwEsperaItem.temporada, cwEsperaItem.episodio))) {
+#endif
         ProxSugestao prox;
         int retomar = cwEspera == 2;
         cwEspera = 0; cwTocarT = cwTocarE = 0;

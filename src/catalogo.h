@@ -9,6 +9,7 @@
 #ifndef NV_CATALOGO_H
 #define NV_CATALOGO_H
 #include "addonurl.h"
+#include "semconta.h"
 #include <stdint.h>
 
 // 40 titulos hoje (14 do historico do dono + 26 dos catalogos). A folga evita
@@ -591,5 +592,10 @@ int           cat_episodio_tvdb_qualquer(int indiceItem, const char *id, int t, 
 int           cat_episodio_existe_final(int indiceItem, const char *id, int t, int e);
 int           cat_episodio_por_tvdb(int indiceItem, const char *id, int tvdb,
                                     int *t, int *e);
+#if NV_FICHA_DUPLA
+// O episodio ja esta na lista, mesmo antecipada, com o id "tt:T:E"? Num titulo do
+// IMDb e o mesmo pedido de fontes que a lista final faria.
+int           cat_episodio_toca_ja(int indiceItem, const char *id, int t, int e);
+#endif
 
 #endif

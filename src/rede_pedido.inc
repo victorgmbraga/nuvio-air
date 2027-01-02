@@ -311,6 +311,9 @@ int rede_pedir(const RedePedido *p, RedeResposta *r) {
     /* Required options fail closed, including verification on old SDKs. */
 #define PEDIDO_OPT(op, val) do { if (curl_setopt(curl, (op), (val))) { r->erro = REDE_INDISPONIVEL; goto fim; } } while (0)
     if (dnsShare) curl_setopt(curl, 10100 /* CURLOPT_SHARE */, dnsShare);
+#if NV_DNS_LEMBRA
+    dnsLembrar(curl);
+#endif
     PEDIDO_OPT(OPT_URL, url);
     PEDIDO_OPT(OPT_FOLLOWLOCATION, 0L);
     PEDIDO_OPT(OPT_PROTOCOLS, 3L); /* HTTP | HTTPS; never file/ftp/etc */
@@ -353,6 +356,10 @@ int rede_pedir(const RedePedido *p, RedeResposta *r) {
     strcpy(r->final, url);
     rede_url_publica(url, r->host, sizeof r->host);
     r->curl_erro = performTmdb(curl, url);
+#if NV_DNS_LEMBRA
+    dnsConferir(curl, r->curl_erro, url);
+    dnsListaSoltar();
+#endif
     { char *final = NULL;
       if (!curl_getinfo(curl, INFO_URL_FINAL, &final) && final)
         snprintf(r->final, sizeof r->final, "%s", final);

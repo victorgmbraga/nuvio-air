@@ -10,6 +10,7 @@
 #include "rede.h"
 #include "idbase.h"
 #include "proximopreparo.h"
+#include "debrid.h"
 
 // Intro HTTP is outside this metadata-prefetch fixture.
 int rede_pedir(const RedePedido *pedido, RedeResposta *resposta) {
@@ -47,17 +48,33 @@ int ajustes_fonte_preparar(void) { return preparar; }
 // This fixture exercises metadata prefetch with native video preparation off.
 int ajustes_fonte_precarregar(void) { return 0; }
 int ajustes_fonte_manual(void) { return 0; }
+#if NV_PROXIMO_PRONTO
+// Build sem conta: o posplay agenda o preparo mesmo com o ajuste desligado (testarProntoSemConta).
+static int agendados, renovados, agT, agE;
+static char agAlvo[64];
+int proximopreparo_agendar(int c, int t, int e, const char *atual, const char *alvo,
+                          const FontecacheEscopo *escopo) {
+  (void)c; (void)atual; (void)escopo;
+  agendados++; agT = t; agE = e; snprintf(agAlvo, sizeof agAlvo, "%s", alvo);
+  return 1;
+}
+#else
 int proximopreparo_agendar(int c, int t, int e, const char *atual, const char *alvo,
                           const FontecacheEscopo *escopo) {
   (void)c; (void)t; (void)e; (void)atual; (void)alvo; (void)escopo;
   assert(!"native video preparation is disabled"); return 0;
 }
+#endif
 void proximopreparo_passo(const char *atual) { (void)atual; }
 static int cancelamentos556;
 void proximopreparo_cancelar(void) { cancelamentos556++; }
 int proximopreparo_renovar(const char *atual, const char *alvo) {
   (void)atual; (void)alvo;
+#if NV_PROXIMO_PRONTO
+  renovados++; return 0;
+#else
   assert(!"native video preparation is disabled"); return 0;
+#endif
 }
 int ajustes_proximo_auto(void) { return 1; }
 int ajustes_proximo_contagem(void) { return 5; }
@@ -214,6 +231,47 @@ static void testarExtras(void) {
   puts("PASS R3: retorno 0 sem callbacks nao cacheia; busca real recupera a origem dentro do TTL, com/sem addons");
 }
 
+#if NV_PROXIMO_PRONTO
+// O link do proximo e pedido UM MINUTO antes da janela (aqui, em 1150 s), uma vez, sem o preparo antigo
+// que so guardava a lista. So para serie, com a estreia ja passada, e nunca com a fonte escolhida a mao.
+void debrid_contexto_capturar(DebridContexto *c) { memset(c, 0, sizeof *c); }
+void debrid_contexto_entrar(const DebridContexto *c) { (void)c; }
+void debrid_contexto_sair(void) {}
+static int sempre(void *u) { (void)u; return 1; }
+static void testarProntoSemConta(void) {
+  iniciar();
+  quadro(1089, 1); assert(!agendados);
+  quadro(1091, 1); assert(agendados == 1 && agT == 1 && agE == 2 && !strcmp(agAlvo, "tt42:1:2"));
+  for (int i = 0; i < 30; i++) quadro(1092 + i, 1);
+  assert(agendados == 1 && !renovados);
+  quadro(1188, 1); assert(renovados == 1);      // 15 s do fim: o modulo decide se precisa
+  assert(pedidos == 0 && !cacheProximo());
+  iniciar(); quadro(1100, 0); assert(agendados == 1);
+  strcpy(episodios[1].data, "2999-01-01"); iniciar(); quadro(1100, 1); assert(agendados == 1);
+  strcpy(episodios[1].data, "2020-01-01");
+  preparar = 0; iniciar(); quadro(1100, 1); assert(agendados == 2); preparar = 1;
+  puts("PASS sem conta: link do proximo pedido um minuto antes da janela, uma vez");
+
+  // Um addon fora do ar: quem quer a lista inteira nao recebe nada, e o preparo fica com o que chegou.
+  AddonRemoto lista[2] = {0};
+  strcpy(lista[0].url, "https://addon.invalid/manifest.json"); lista[0].ativo = 1;
+  strcpy(lista[1].url, "https://erro.invalid/manifest.json"); lista[1].ativo = 1;
+  addons_definir_lista(lista, 2);
+  AddonsConsulta *c = addons_consulta_capturar();
+  Stream *l = NULL;
+  int faltou = -1;
+  assert(c && addons_consulta_consultar(c, "tt42:1:2", "series", 2, NULL, NULL, &l) == -1 && !l);
+  assert(addons_consulta_consultar_parcial(c, "tt42:1:2", "series", 2, NULL, NULL, &l, &faltou) == 2 && l && faltou == 1);
+  free(l); l = NULL;
+  assert(addons_consulta_consultar_parcial(c, "tt42:1:2", "series", 2, sempre, NULL, &l, &faltou) == -1 && !l);
+  addons_consulta_liberar(c);
+  listaAddon(); c = addons_consulta_capturar();
+  assert(addons_consulta_consultar_parcial(c, "tt42:1:2", "series", 2, NULL, NULL, &l, &faltou) == 2 && l && !faltou);
+  free(l); addons_consulta_liberar(c);
+  puts("PASS sem conta: addon mudo nao derruba a lista do preparo; cancelada continua sem valer nada");
+}
+#endif
+
 int main(void) {
   int antes;
   strcpy(titulo.imdb, "tt42:1:1"); strcpy(titulo.tipo, "series");
@@ -223,6 +281,11 @@ int main(void) {
     strcpy(episodios[i].data, "2020-01-01");
   }
   listaAddon();
+#if NV_PROXIMO_PRONTO
+  testarProntoSemConta();
+  addons_encerrar(); free(listaAtiva);
+  return 0;
+#endif
   const char *caso = getenv("R2_CASO");
   if (!caso || !strcmp(caso, "ttl")) testarContagem();
   if (!caso || !strcmp(caso, "extras")) testarExtras();

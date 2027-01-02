@@ -197,6 +197,174 @@ char *metaprov_meta_com(const char *tipo, const char *id, int seg_cine,
   return c;
 }
 
+#if NV_FICHA_DUPLA
+// Quem chamou e os dois fios seguram o estado; o ultimo a sair libera.
+struct MetaDupla {
+  pthread_mutex_t trava;
+  pthread_cond_t mudou;
+  int refs;
+  char tipo[16], id[200], lang[12];
+  int seg[2];
+  MetaprovGet get;
+  void *ctx;
+  struct { char *corpo; int st, fim, vale; } r[2];   // METAPROV_NUVIO, METAPROV_CINEMETA
+};
+
+void metaprov_dupla_soltar(MetaDupla *d) {
+  int resta;
+  if (!d) return;
+  pthread_mutex_lock(&d->trava);
+  resta = --d->refs;
+  pthread_mutex_unlock(&d->trava);
+  if (resta) return;
+  pthread_cond_destroy(&d->mudou);
+  pthread_mutex_destroy(&d->trava);
+  free(d->r[METAPROV_NUVIO].corpo);
+  free(d->r[METAPROV_CINEMETA].corpo);
+  free(d);
+}
+
+static void *duplaBuscar(MetaDupla *d, int prov) {
+  char url[400], *c;
+  int st = 0, vale;
+  metaprov_url_meta(url, sizeof url, prov, d->tipo, d->id, d->lang);
+  c = d->get(url, d->seg[prov], &st, d->ctx);
+  vale = metaprov_meta_valido(c);
+  if (prov == METAPROV_NUVIO) {
+    // A mesma pausa de metaprov_meta_com; quem respondeu nao esta fora do ar.
+    if (vale) metaprov_zerar_pausa();
+    else if (falhaDeRede(st)) nuvioPausar();
+  }
+  pthread_mutex_lock(&d->trava);
+  d->r[prov].corpo = c;
+  d->r[prov].st = st;
+  d->r[prov].vale = vale;
+  d->r[prov].fim = 1;
+  pthread_cond_broadcast(&d->mudou);
+  pthread_mutex_unlock(&d->trava);
+  metaprov_dupla_soltar(d);
+  return NULL;
+}
+static void *duplaNuvio(void *u) { return duplaBuscar(u, METAPROV_NUVIO); }
+static void *duplaCinemeta(void *u) { return duplaBuscar(u, METAPROV_CINEMETA); }
+
+// Sem fio para um deles, ele conta como falha de rede e o outro decide.
+static int duplaDisparar(MetaDupla *d, int prov) {
+  pthread_t f;
+  int ok;
+  pthread_mutex_lock(&d->trava);
+  d->refs++;
+  pthread_mutex_unlock(&d->trava);
+  ok = pthread_create(&f, NULL, prov == METAPROV_NUVIO ? duplaNuvio : duplaCinemeta, d) == 0;
+  if (ok) { pthread_detach(f); return 1; }
+  pthread_mutex_lock(&d->trava);
+  d->refs--;
+  d->r[prov].fim = 1;
+  pthread_mutex_unlock(&d->trava);
+  return 0;
+}
+
+// Com a trava na mao. Acorda antes se um dos fios terminar; quem chama confere a
+// hora de novo, entao o relogio de parede andar sozinho nao muda a regra.
+static void duplaDormir(MetaDupla *d, Uint32 ms) {
+  struct timespec ate;
+  clock_gettime(CLOCK_REALTIME, &ate);
+  ate.tv_sec += ms / 1000;
+  ate.tv_nsec += (long)(ms % 1000) * 1000000L;
+  if (ate.tv_nsec >= 1000000000L) { ate.tv_sec++; ate.tv_nsec -= 1000000000L; }
+  pthread_cond_timedwait(&d->mudou, &d->trava, &ate);
+}
+
+char *metaprov_meta_dupla(const char *tipo, const char *id, int seg_cine,
+                          MetaprovGet get, void *ctx, MetaprovCedo cedo, void *u,
+                          int *reserva, MetaDupla **tarde) {
+  const Uint32 desde = SDL_GetTicks(), espera = METAPROV_NUVIO_S * 1000u;
+  MetaDupla *d;
+  char *corpo;
+  int pausado, avisou = 0, leva, nuvioFim, prov = -1;
+  if (reserva) *reserva = 0;
+  if (tarde) *tarde = NULL;
+  if (!tipo || !id || !id[0]) return NULL;
+  if (!idDoNuvio(id) || strlen(id) >= sizeof d->id || strlen(tipo) >= sizeof d->tipo ||
+      !(d = calloc(1, sizeof *d))) {
+    corpo = metaprov_meta_com(tipo, id, seg_cine, get, ctx, &prov);
+    if (reserva) *reserva = corpo && prov == METAPROV_CINEMETA;
+    return corpo;
+  }
+  pthread_mutex_init(&d->trava, NULL);
+  pthread_cond_init(&d->mudou, NULL);
+  d->refs = 1;
+  snprintf(d->tipo, sizeof d->tipo, "%s", tipo);
+  snprintf(d->id, sizeof d->id, "%s", id);
+  snprintf(d->lang, sizeof d->lang, "%s", metaprov_idioma());
+  d->seg[METAPROV_NUVIO] = METAPROV_TARDE_S;
+  d->seg[METAPROV_CINEMETA] = seg_cine;
+  d->get = get ? get : metaprov_get_rede;
+  d->ctx = ctx;
+  pausado = nuvioPausado();
+  { int n = duplaDisparar(d, METAPROV_NUVIO), c = duplaDisparar(d, METAPROV_CINEMETA);
+    if (!n && !c) {
+      metaprov_dupla_soltar(d);
+      corpo = metaprov_meta_com(tipo, id, seg_cine, get, ctx, &prov);
+      if (reserva) *reserva = corpo && prov == METAPROV_CINEMETA;
+      return corpo;
+    } }
+  pthread_mutex_lock(&d->trava);
+  for (;;) {
+    Uint32 passou = SDL_GetTicks() - desde;
+    if (d->r[METAPROV_NUVIO].vale) { leva = METAPROV_NUVIO; break; }
+    leva = METAPROV_CINEMETA;
+    if (d->r[METAPROV_NUVIO].fim && d->r[METAPROV_CINEMETA].fim) break;
+    if (!d->r[METAPROV_CINEMETA].vale) {   // so ha o que fazer quando um terminar
+      duplaDormir(d, 1000);
+      continue;
+    }
+    if (pausado || passou >= espera) break;
+    if (cedo && !avisou && passou >= METAPROV_CEDO_MS) {
+      const char *c = d->r[METAPROV_CINEMETA].corpo;   // so este fio o tira daqui
+      avisou = 1;
+      pthread_mutex_unlock(&d->trava);
+      cedo(c, u);
+      pthread_mutex_lock(&d->trava);
+      continue;
+    }
+    duplaDormir(d, (cedo && !avisou ? METAPROV_CEDO_MS : espera) - passou);
+  }
+  corpo = d->r[leva].corpo;
+  d->r[leva].corpo = NULL;
+  nuvioFim = d->r[METAPROV_NUVIO].fim;
+  pthread_mutex_unlock(&d->trava);
+  if (leva == METAPROV_NUVIO)
+    printf("[meta] %s/%s: catalogo do Nuvio (%s) em %u ms\n", tipo, id, d->lang,
+           (unsigned)(SDL_GetTicks() - desde));
+  else
+    printf("[meta] %s/%s: catalogo do Nuvio %s; %s\n", tipo, id,
+           nuvioFim ? "sem ficha" : pausado ? "em pausa" : "demorou",
+           corpo ? "Cinemeta" : "nenhuma ficha");
+  fflush(stdout);
+  if (leva == METAPROV_CINEMETA && corpo) {
+    if (reserva) *reserva = 1;
+    if (tarde && !nuvioFim) { *tarde = d; return corpo; }   // a referencia vai junto
+  }
+  metaprov_dupla_soltar(d);
+  return corpo;
+}
+
+char *metaprov_dupla_esperar(MetaDupla *d) {
+  char *c = NULL;
+  if (!d) return NULL;
+  pthread_mutex_lock(&d->trava);
+  while (!d->r[METAPROV_NUVIO].fim) pthread_cond_wait(&d->mudou, &d->trava);
+  if (d->r[METAPROV_NUVIO].vale) {
+    c = d->r[METAPROV_NUVIO].corpo;
+    d->r[METAPROV_NUVIO].corpo = NULL;
+  }
+  pthread_mutex_unlock(&d->trava);
+  metaprov_dupla_soltar(d);
+  return c;
+}
+#endif
+
 // Validate the entire response before either positive or negative caching.
 // The shared metadata readers intentionally tolerate incomplete JSON.
 static const char *cineJson(const char *p, int depth, const char **meta, int *error) {

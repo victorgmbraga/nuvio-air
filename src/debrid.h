@@ -174,6 +174,19 @@ const char *debrid_sem_plano_nome(int mascara);
 //                         dias), 0 desliga. 1 = feito; 0 = recusado ou sem
 //                         resposta, e `detalhe` (pode ser NULL) recebe a frase do
 //                         TorBox (cota do plano, por exemplo).
+// ADIANTAR O QUE O PLAY PERGUNTARIA (NV_TB_RAPIDO, semconta.h; nas outras builds nao fazem nada).
+// Voltam na hora (menos a de esperar): a rede fica num fio proprio.
+//   debrid_tb_conferir_lote: pergunta de uma vez quais destes torrents (infohash de 40 digitos)
+//                            estao em cache no TorBox. So os que ainda nao se sabe ha 10 min;
+//                            devolve quantos foram perguntados. A resposta so serve para o
+//                            resolvedor pular os que estao fora, sem gastar um pedido por torrent.
+//   debrid_tb_conferir_esperar: espera ate `ms` as conferencias no ar. Bloqueia: so para quem nao
+//                            tem ninguem esperando (proximopreparo.c).
+//   debrid_adiantar_conta:   confere o plano de cada servico com chave, se ja e hora.
+int   debrid_tb_conferir_lote(const char *const *hashes, int n);
+void  debrid_tb_conferir_esperar(int ms);
+void  debrid_adiantar_conta(void);
+
 // Changes only with account session or effective TorBox key, never a search.
 unsigned debrid_tb_geracao(void);
 int   debrid_tb_disponivel(void);

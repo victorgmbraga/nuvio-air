@@ -17,6 +17,7 @@
 #include "mediaurl.h"
 #include "fontefalha.h"
 #include "fontefiltro.h"
+#include "semconta.h"   // NV_TB_RAPIDO
 
 // A lista cresce conforme a resposta dos addons; a UI virtualiza as linhas.
 
@@ -366,6 +367,12 @@ int  stream_antecipada(int *estado);
 // Ate `max` URLs (256 bytes cada; so o host importa) das primeiras fontes que o
 // automatico tentaria, para aquecer.c abrir a conexao antes. Nunca resolve nada.
 int  stream_urls_para_aquecer(char dst[][256], int max);
+// Manda o TorBox conferir de uma vez os torrents da lista (debrid_tb_conferir_lote).
+// Volta na hora; so na build sem conta.
+void stream_conferir_em_lote(void);
+#if NV_TB_RAPIDO
+void stream_conferir_lista(const Stream *fontes, int total);   // a mesma para uma lista propria; espera ate 3 s
+#endif
 // Conferencia de uma URL avulsa, sem lista (bloqueia; chamar de fio proprio).
 int  stream_url_serve(const char *url, const char *cabecalhos);
 // Ganchos do endereco final (cdnlink.h): quando a verificacao (ou

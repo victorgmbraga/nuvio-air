@@ -6109,7 +6109,7 @@ void desc_ocultar_vistos_atualizar(void) {
 // 96 porque "xperience:<id longo>" passava dos 40 e dois ids com o mesmo comeco
 // dividiriam a chave.
 #define META_CACHE_N 12
-static struct { char id[256]; char *corpo; unsigned uso; time_t quando; } metaCache[META_CACHE_N];
+static struct { char id[256]; char *corpo; unsigned uso; time_t quando; int reserva; } metaCache[META_CACHE_N];
 static unsigned metaRelogio;
 static pthread_mutex_t metaTrava = PTHREAD_MUTEX_INITIALIZER;
 #define META_TTL_S (6 * 60 * 60)
@@ -6199,7 +6199,11 @@ static char *metaCacheObter(const char *id) {
   return r;
 }
 
-static void metaCacheGuardar(const char *id, const char *corpo) {
+// FICHA-RESERVA (NV_FICHA_DUPLA): a do Cinemeta, em ingles, que so entra quando o
+// catalogo do Nuvio demora, falha ou nao conhece o titulo. Vale 10 min e nao vai
+// para o disco: gravada como as outras, o titulo ficava em ingles por seis horas.
+#define META_RESERVA_S 600
+static void metaCacheGuardarEx(const char *id, const char *corpo, int reserva) {
   char chave[256];
   metaChaveContexto(id, chave, sizeof chave);
   int vaga = 0;
@@ -6213,14 +6217,28 @@ static void metaCacheGuardar(const char *id, const char *corpo) {
   free(metaCache[vaga].corpo);
   metaCache[vaga].corpo = copia;
   metaCache[vaga].uso = ++metaRelogio;
-  metaCache[vaga].quando = time(NULL);
+  metaCache[vaga].quando = time(NULL) - (reserva ? META_TTL_S - META_RESERVA_S : 0);
+  metaCache[vaga].reserva = reserva;
   snprintf(metaCache[vaga].id, sizeof metaCache[vaga].id, "%s", chave);
-  metaDiscoGravar(chave, corpo);
+  if (!reserva) metaDiscoGravar(chave, corpo);
   pthread_mutex_unlock(&metaTrava);
   char msg[220];
   snprintf(msg, sizeof msg, "meta: recebida chave=%s fonte=rede", id);
   marco(msg);
 }
+static void metaCacheGuardar(const char *id, const char *corpo) { metaCacheGuardarEx(id, corpo, 0); }
+#if NV_FICHA_DUPLA
+static int metaCacheEhReserva(const char *id) {
+  char chave[256];
+  int r = 0;
+  metaChaveContexto(id, chave, sizeof chave);
+  pthread_mutex_lock(&metaTrava);
+  for (int i = 0; i < META_CACHE_N; i++)
+    if (metaCache[i].corpo && !strcmp(metaCache[i].id, chave)) { r = metaCache[i].reserva; break; }
+  pthread_mutex_unlock(&metaTrava);
+  return r;
+}
+#endif
 
 // --- TEXTO LOCALIZADO (#176) ---------------------------------------------------
 //
@@ -6295,6 +6313,18 @@ static char *metaDoAddonT(int i, const char *tipo, const char *id, int prazo) {
 static char *metaDoAddon(int i, const char *tipo, const char *id) {
   return metaDoAddonT(i, tipo, id, 15);
 }
+#if NV_FICHA_DUPLA
+// Os addons que metaDoAddonT perguntaria. O que ainda nao foi sondado pode ser um.
+int desc_fichas_so_das_duas(void) {
+  int i, n = addons_n();
+  for (i = 0; i < n; i++) {
+    const char *base = addons_base(i);
+    if (!addons_ativo(i) || !base || !base[0] || strstr(base, "cinemeta")) continue;
+    if (!addons_sondado(i) || addons_fornece(i, ADD_META)) return 0;
+  }
+  return 1;
+}
+#endif
 
 // Nome e descricao da RAIZ do objeto "meta" (js_texto acharia o "name" de um
 // video). 1 quando ha nome; "meta":null e resposta de erro dao 0.
@@ -6827,6 +6857,7 @@ static void localizarContinuarPublicado(void) {
 // sinopse (rede, ficha sem descricao) NAO sai do destaque: aparece sem ela, e
 // a falha vai para o log, com o id, para nao ser silencio.
 static void completarRaso(CatItem *dst, const char *corpo, const char *tipo);
+static char *metaDoCache(const char *chave);
 #define HSIN_LOTE 10
 #define HSIN_PAUSA_MS 150
 #define HSIN_NEG_N 32
@@ -6870,11 +6901,11 @@ int desc_sinopse_completar_item(CatItem *c, MetaprovGet get, void *ctx) {
   int tinhaSinopse = c->sinopse[0] != 0;
   char chave[96];
   desc_meta_chave(chave, sizeof chave, tipo, id);
-  corpo = metaCacheObter(chave);
+  corpo = metaDoCache(chave);
   if (!corpo) {
     corpo = get ? metaprov_meta_com(tipo, id, 10, get, ctx, &prov)
                 : metaprov_meta(tipo, id, 10, &prov);
-    if (corpo) metaCacheGuardar(chave, corpo);
+    if (corpo) metaCacheGuardarEx(chave, corpo, NV_FICHA_DUPLA && prov == METAPROV_CINEMETA);
   }
   tit[0] = sin[0] = 0;
   if (!corpo || !metaTextos(corpo, tit, sizeof tit, sin, sizeof sin)) {
@@ -7690,7 +7721,15 @@ void desc_mesclar_episodios(CatEp *base, int nb, const CatEp *outro, int no, int
 // titulo iam parar em outro. epAlvo re-resolve pelo id antes de cada escrita;
 // -1 = o titulo saiu do catalogo ou o pedido foi substituido.
 static char epAlvoId[64], epPedidoId[64];
-typedef struct { int item; unsigned geracao; char id[64]; CatItem base; NvPerfilSessao sessao; } EpPedido;
+typedef struct {
+  int item; unsigned geracao; char id[64]; CatItem base; NvPerfilSessao sessao;
+#if NV_FICHA_DUPLA
+  // A ficha em portugues que ainda vem (metaDaRede, epFichaAtrasada).
+  MetaDupla *tarde;
+  char tardeChave[96];
+  int tardeSerie, tardeAplica;
+#endif
+} EpPedido;
 static pthread_key_t epPedidoKey;
 static pthread_once_t epPedidoOnce = PTHREAD_ONCE_INIT;
 static pthread_mutex_t epPedidoTrava = PTHREAD_MUTEX_INITIALIZER;
@@ -8197,11 +8236,63 @@ static void metaImdbDaFicha(const char *corpo, char *dst, size_t n) {
   }
 }
 
+static void epPublicarCedo(const CatItem *orig, const char *corpo, int indice);
+#if NV_FICHA_DUPLA
+typedef struct { const CatItem *orig; int indice; } EpCedo;
+static void epCedo(const char *corpo, void *u) {
+  const EpCedo *c = u;
+  printf("[desc] %s: lista do Cinemeta na tela enquanto a ficha em portugues vem\n", c->orig->titulo);
+  epPublicarCedo(c->orig, corpo, c->indice);
+}
+#endif
+
+// A ficha ja guardada. A de reserva so serve ao pedido que ainda espera a do
+// Nuvio; para os outros e como se nao houvesse, e a pergunta e refeita.
+static char *metaDoCache(const char *chave) {
+  char *corpo = metaCacheObter(chave);
+#if NV_FICHA_DUPLA
+  const EpPedido *p = epPedidoAtual();
+  if (corpo && metaCacheEhReserva(chave) && !(p && p->tarde)) { free(corpo); corpo = NULL; }
+#endif
+  return corpo;
+}
+
+// A ficha pela rede, ja guardada no cache: catalogo do Nuvio, depois Cinemeta.
+// NV_FICHA_DUPLA pede os dois juntos (metaprov.h): a lista de episodios de `orig`
+// (NULL = nao mostrar antes) aparece com o primeiro, e o Nuvio que passar do prazo
+// fica em p->tarde (epFichaAtrasada).
+static char *metaDaRede(const char *chave, const char *tipo, const char *id, int seg,
+                        const CatItem *orig, int indice) {
+  char *corpo;
+#if NV_FICHA_DUPLA
+  EpPedido *p = epPedidoAtual();
+  EpCedo cedo = { orig, indice };
+  MetaDupla *tarde = NULL;
+  int reserva = 0, serie = !strcmp(tipo, "series");
+  corpo = metaprov_meta_dupla(tipo, id, seg, NULL, NULL, orig && serie ? epCedo : NULL,
+                              &cedo, &reserva, p ? &tarde : NULL);
+  if (corpo) metaCacheGuardarEx(chave, corpo, reserva);
+  else corpo = metaCacheObter(chave);   // sem rede, a reserva ainda e uma ficha
+  if (tarde) {
+    metaprov_dupla_soltar(p->tarde);    // o do outro tipo (tipo incerto)
+    p->tarde = tarde;
+    p->tardeSerie = serie;
+    snprintf(p->tardeChave, sizeof p->tardeChave, "%s", chave);
+  }
+#else
+  (void)orig; (void)indice;
+  corpo = metaprov_meta(tipo, id, seg, NULL);
+  if (corpo) metaCacheGuardar(chave, corpo);
+#endif
+  return corpo;
+}
+
 // Cinemeta como fonte de complemento: /meta/<tipo>/<tt>.json, com a MESMA chave
 // de cache que o caminho antigo usa (o buscarEps de sempre reaproveita a
 // resposta se a ficha do catalogo nao servir). `tipoItem` incerto pergunta
 // serie e, sem temporada, filme (desc_meta_tipos).
-static char *cinemetaMeta(const char *tipoItem, const char *tt, int *ehFilme) {
+static char *cinemetaMeta(const char *tipoItem, const char *tt, int *ehFilme,
+                          const CatItem *orig, int indice) {
   const char *tipos[2];
   int nTipos = desc_meta_tipos(tipoItem, tipos), ti;
   char *corpo = NULL;
@@ -8211,11 +8302,10 @@ static char *cinemetaMeta(const char *tipoItem, const char *tt, int *ehFilme) {
     free(corpo);
     corpo = NULL;
     desc_meta_chave(chave, sizeof chave, tipos[ti], tt);
-    corpo = metaCacheObter(chave);
+    corpo = metaDoCache(chave);
     if (!corpo) {
-      corpo = metaprov_meta(tipos[ti], tt, 10, NULL);   // Nuvio, depois Cinemeta
+      corpo = metaDaRede(chave, tipos[ti], tt, 10, orig, indice);
       if (!corpo) { if (ultimo) break; continue; }
-      metaCacheGuardar(chave, corpo);
     }
     if (ehFilme) *ehFilme = strcmp(tipos[ti], "series") != 0;
     if (ultimo || desc_meta_tem_temporadas(corpo)) break;
@@ -8357,7 +8447,7 @@ static void *epCineBuscar(void *u) {
   pthread_setspecific(epPedidoKey, c->pedido);
   char id[64];
   idbase_copiar(c->orig->imdb, id, sizeof id);
-  c->corpo = cinemetaMeta(c->orig->tipo, id, &c->fil);
+  c->corpo = cinemetaMeta(c->orig->tipo, id, &c->fil, c->orig, c->indice);
   epPublicarCedo(c->orig, c->corpo, c->indice);
   pthread_setspecific(epPedidoKey, NULL);
   return NULL;
@@ -8435,7 +8525,7 @@ static int metaCatalogoResolver(const CatItem *orig, MetaFontes *mf, int indice)
     char *cm;
     if (mf->n) metaTipoProprio(mf->corpo[0], tp, sizeof tp);
     if (paralelo) { cm = cedo.corpo; fil = cedo.fil; }
-    else cm = cinemetaMeta(tp[0] ? tp : orig->tipo, cid, &fil);
+    else cm = cinemetaMeta(tp[0] ? tp : orig->tipo, cid, &fil, NULL, indice);
     if (cm) {
       printf("[desc] ficha do catalogo Nuvio/Cinemeta (%s)\n", mf->n ? "complemento" : "por mapeamento");
       fflush(stdout);
@@ -8660,12 +8750,11 @@ static void *buscarEps(void *u) {
     // ja como serie, lia "meta do cache" com 0 episodios (log 2043).
     desc_meta_chave(chave, sizeof chave, tipos[ti], serie);
     free(corpo);
-    corpo = metaCacheObter(chave);
+    corpo = metaDoCache(chave);
     marco(corpo ? "episodios: meta do cache" : "episodios: baixando meta");
     if (!corpo) {
-      corpo = metaprov_meta(tipos[ti], serie, 25, NULL);   // Nuvio, depois Cinemeta
+      corpo = metaDaRede(chave, tipos[ti], serie, 25, orig, alvoItem);
       if (!corpo) { if (ultimo) break; continue; }
-      metaCacheGuardar(chave, corpo);
     }
     ehFilme = strcmp(tipos[ti], "series") != 0;
     if (ultimo || desc_meta_tem_temporadas(corpo)) break;
@@ -8763,6 +8852,18 @@ static void *buscarEps(void *u) {
             } } }
     completarRaso(&edit, corpo, ehFilme ? "movie" : "series");
     if (viaCatalogo) completarFicha(&edit, &mf, ehFilme ? "movie" : "series");
+#if NV_FICHA_DUPLA
+    // A SINOPSE NA LINGUA DA PESSOA. O cartaz da Home vem do catalogo do Cinemeta
+    // com a sinopse em ingles, e completarRaso so preenche o que falta: a pagina
+    // ficava em ingles mesmo com a ficha em portugues na mao (MEDIDO na S95D,
+    // 01/01/2027: The Odyssey). A reserva e ela mesma em ingles: nao troca nada.
+    if (!viaCatalogo && idiomaNaoIngles()) {
+      char chave[96], tit[160], sin[sizeof edit.sinopse];
+      desc_meta_chave(chave, sizeof chave, ehFilme ? "movie" : "series", serie);
+      if (!metaCacheEhReserva(chave) && metaTextos(corpo, tit, sizeof tit, sin, sizeof sin) && sin[0])
+        snprintf(edit.sinopse, sizeof edit.sinopse, "%s", sin);
+    }
+#endif
     // A logo e a ficha basica nao esperam a traducao/fotos opcionais.
     alvoItem = epPublicacaoIniciar(alvoItem);
     if (alvoItem >= 0) {
@@ -8811,6 +8912,12 @@ static void *buscarEps(void *u) {
         fflush(stdout);
       }
     }
+#if NV_FICHA_DUPLA
+    // A ficha atrasada (epFichaAtrasada) nao passa por cima do texto de um addon
+    // nem do que o TMDB traduz.
+    if (pedido) pedido->tardeAplica = !viaCatalogo && !epsDoAddon && !tmdbTraduz &&
+                                      !(manter & (DESC_MANTER_TITULO | DESC_MANTER_SINOPSE));
+#endif
     // Publica texto, generos e temporadas antes do enriquecimento de imagens.
     edit.epsParciais = 0;
     alvoItem = epPublicacaoIniciar(alvoItem);
@@ -8952,10 +9059,89 @@ static void *buscarEps(void *u) {
   return NULL;
 }
 
+#if NV_FICHA_DUPLA
+// O mesmo par (temporada, episodio) nas duas fichas e o mesmo episodio? Cada site
+// divide as temporadas do seu jeito; com as duas datas a vista, mais de uns dias
+// de diferenca e outro episodio com o mesmo numero.
+static int epDatasBatem(const char *a, const char *b) {
+  int aa, am, ad, ba, bm, bd, d;
+  if (sscanf(a, "%4d-%2d-%2d", &aa, &am, &ad) != 3 ||
+      sscanf(b, "%4d-%2d-%2d", &ba, &bm, &bd) != 3) return 1;
+  d = (aa - ba) * 372 + (am - bm) * 31 + ad - bd;   // mes de 31: fim de fevereiro conta 4
+  return d >= -5 && d <= 5;
+}
+
+// Nome e sinopse de `nova` (ordenada, parsearEpisodios) nos episodios de `lista`,
+// que fica com os mesmos itens, na mesma ordem. Devolve quantos mudaram.
+static int epTrocarTexto(CatEp *lista, int n, const CatEp *nova, int nn) {
+  int i, mudou = 0;
+  for (i = 0; i < n; i++) {
+    int lo = 0, hi = nn;
+    while (lo < hi) {
+      int m = (lo + hi) / 2;
+      if (nova[m].temporada < lista[i].temporada ||
+          (nova[m].temporada == lista[i].temporada && nova[m].episodio < lista[i].episodio)) lo = m + 1;
+      else hi = m;
+    }
+    if (lo >= nn || nova[lo].temporada != lista[i].temporada ||
+        nova[lo].episodio != lista[i].episodio ||
+        !epDatasBatem(lista[i].dataIso, nova[lo].dataIso)) continue;
+    if ((!nova[lo].nome[0] || !strcmp(nova[lo].nome, lista[i].nome)) &&
+        (!nova[lo].sinopse[0] || !strcmp(nova[lo].sinopse, lista[i].sinopse))) continue;
+    if (nova[lo].nome[0]) snprintf(lista[i].nome, sizeof lista[i].nome, "%s", nova[lo].nome);
+    if (nova[lo].sinopse[0]) snprintf(lista[i].sinopse, sizeof lista[i].sinopse, "%s", nova[lo].sinopse);
+    mudou++;
+  }
+  return mudou;
+}
+
+// O PORTUGUES QUE PASSOU DO PRAZO. A pagina ja esta pronta com a ficha do Cinemeta
+// e este fio ja nao segura nada: espera o catalogo do Nuvio, guarda a resposta
+// para a proxima vez e troca so o TEXTO do que esta na tela. Episodios, ordem,
+// abas e ids ficam como a pessoa os ve. Vale tambem para quem ja saiu do titulo:
+// com a lista na memoria ele nao seria pedido de novo, e ficaria em ingles.
+static void epFichaAtrasada(EpPedido *p) {
+  char *corpo = metaprov_dupla_esperar(p->tarde);
+  CatEp *nova = NULL, *lista = NULL;
+  char tit[160], sin[900];
+  int nn = 0, n = 0, alvo, mudou = 0;
+  p->tarde = NULL;
+  if (!corpo) return;
+  if (!descSessaoAtual()) { free(corpo); return; }
+  metaCacheGuardar(p->tardeChave, corpo);
+  if (!p->tardeAplica || !idiomaNaoIngles()) { free(corpo); return; }
+  metaTextos(corpo, tit, sizeof tit, sin, sizeof sin);
+  if (p->tardeSerie && (nova = malloc(sizeof *nova * VIDEOS_MAX)))
+    nn = parsearEpisodios(corpo, nova, VIDEOS_MAX);
+  free(corpo);
+  pthread_mutex_lock(&epPedidoTrava);
+  alvo = epAlvoDe(p->item, p->id);
+  if (alvo >= 0 && nn && (n = cat_n_episodios(alvo)) > 0 && (lista = malloc(sizeof *lista * (size_t)n))) {
+    int i;
+    for (i = 0; i < n; i++) {
+      const CatEp *e = cat_episodio(alvo, i);
+      if (!e) break;
+      lista[i] = *e;
+    }
+    if (i == n && (mudou = epTrocarTexto(lista, n, nova, nn)) > 0) descCatEpisodios(alvo, lista, n);
+  }
+  if (alvo >= 0 && sin[0]) descCatLocalizado(alvo, p->id, "", sin, "", "");
+  pthread_mutex_unlock(&epPedidoTrava);
+  free(lista);
+  free(nova);
+  marco("detalhe: texto em portugues chegou depois");
+  printf("[desc] %s: texto em portugues chegou depois (%d de %d episodios)\n", p->id, mudou, n);
+  fflush(stdout);
+}
+#endif
+
 static void *buscarEpsPedido(void *u) {
   pthread_once(&epPedidoOnce, epPedidoKeyCriar);
   pthread_setspecific(epPedidoKey, u);
   buscarEps(NULL);
+#if NV_FICHA_DUPLA
+  epFichaAtrasada(u);
+#endif
   pthread_setspecific(epPedidoKey, NULL);
   free(u);
   return NULL;

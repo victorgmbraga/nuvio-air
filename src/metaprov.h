@@ -14,12 +14,15 @@
 #define METAPROV_H
 
 #include <stddef.h>
+#include "semconta.h"
 
 enum { METAPROV_NUVIO = 0, METAPROV_CINEMETA = 1 };
 
 #define METAPROV_NUVIO_HOST   "https://catalog.nuvio.tv"
 #define METAPROV_CINEMETA_URL "https://v3-cinemeta.strem.io"
+#ifndef METAPROV_NUVIO_S            // o teste usa prazos menores
 #define METAPROV_NUVIO_S      5     // prazo do catalogo do Nuvio, em segundos
+#endif
 #define METAPROV_PAUSA_S      60    // apos falha de REDE, o Nuvio descansa
 
 // Baixa `url` em `seg` segundos. Devolve o corpo (malloc) SO para 2xx, senao
@@ -65,6 +68,36 @@ typedef enum {
 // A found object still needs the caller's episode lookup.
 char *metaprov_meta_cinemeta_com(const char *tipo, const char *id, int seg,
                                  MetaprovGet get, void *ctx, MetaprovCineResult *result);
+
+#if NV_FICHA_DUPLA
+// A FICHA DAS DUAS FONTES AO MESMO TEMPO (semconta.h). O catalogo do Nuvio fala
+// a lingua da pessoa e leva de 0,3 a 8 s na primeira vez de um titulo; o
+// Cinemeta fala ingles e responde em 0,03 s. Em fila, a pagina esperava 5 s pelo
+// primeiro e, passando disso, ficava em ingles.
+//
+// Aqui os dois sao pedidos juntos e o Nuvio continua valendo mais:
+//  - respondeu ate METAPROV_NUVIO_S: e ele (o Cinemeta e jogado fora);
+//  - ainda nao respondeu em METAPROV_CEDO_MS e o Cinemeta ja: `cedo` recebe o
+//    corpo do Cinemeta, NO FIO DE QUEM CHAMOU, para a lista aparecer enquanto
+//    se espera. Antes desse tempo nao, para o ingles nao piscar na tela;
+//  - passou de METAPROV_NUVIO_S (ou ele esta em pausa por falha de rede, ou nao
+//    conhece o titulo): volta o Cinemeta, com *reserva = 1. Se o pedido do Nuvio
+//    ainda esta no ar, *tarde o traz.
+// Id que o Nuvio nao atende vai direto ao Cinemeta.
+#ifndef METAPROV_CEDO_MS
+#define METAPROV_CEDO_MS  700     // repetido ele responde em 0,14 s
+#endif
+#define METAPROV_TARDE_S  20      // o mais lento medido foi 8,2 s
+typedef struct MetaDupla MetaDupla;
+typedef void (*MetaprovCedo)(const char *corpo, void *u);
+char *metaprov_meta_dupla(const char *tipo, const char *id, int seg_cine,
+                          MetaprovGet get, void *ctx, MetaprovCedo cedo, void *u,
+                          int *reserva, MetaDupla **tarde);
+// Espera a ficha atrasada do Nuvio e solta `d`. NULL = nao veio, ou ele nao
+// conhece o titulo. Quem recebeu *tarde chama exatamente uma das duas.
+char *metaprov_dupla_esperar(MetaDupla *d);
+void metaprov_dupla_soltar(MetaDupla *d);
+#endif
 
 // Busca com reserva: Cinemeta so quando o Nuvio FALHA (rede/HTTP/JSON
 // invalido); resposta valida e vazia nao cai para o Cinemeta.

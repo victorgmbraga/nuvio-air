@@ -37,6 +37,7 @@
 #include "addons.h"
 #include "marco.h"
 #include "debrid.h"
+#include "semconta.h"   // NV_TB_RAPIDO
 #include "perfisessao.h"
 #include "fonteregra.h"
 #include "fontepref.h"
@@ -1884,6 +1885,42 @@ int stream_urls_para_aquecer(char dst[][256], int max) {
   return q;
 }
 
+// Os torrents sem link da lista, para o TorBox dizer de uma vez quais ele tem (debrid.h). Chamada
+// quando a lista chega na pagina do titulo e no comeco da escolha; so pergunta os que ainda nao
+// se sabe. Nao marca nada na lista: a ordem e a escolha sao as de sempre.
+#if NV_TB_RAPIDO
+#define LOTE_MAX 240
+typedef struct { int q; const char *p[LOTE_MAX]; char h[LOTE_MAX][sizeof ((Stream *)0)->infoHash]; } LoteHashes;
+static void lotePor(LoteHashes *l, const Stream *s) {
+  if (l->q >= LOTE_MAX || s->url[0] || !s->infoHash[0] || s->foraCache) return;
+  snprintf(l->h[l->q], sizeof l->h[0], "%s", s->infoHash);
+  l->p[l->q] = l->h[l->q];
+  l->q++;
+}
+#endif
+void stream_conferir_em_lote(void) {
+#if NV_TB_RAPIDO
+  LoteHashes *l = calloc(1, sizeof *l);
+  if (!l) return;
+  pthread_mutex_lock(&verTrava);
+  for (int k = 0; k < n; k++) lotePor(l, &lista[ORD(k)]);
+  pthread_mutex_unlock(&verTrava);
+  if (l->q) debrid_tb_conferir_lote(l->p, l->q);
+  free(l);
+#endif
+}
+#if NV_TB_RAPIDO
+// A mesma pergunta para uma lista propria, esperando a resposta (ate 3 s): e de quem prepara o proximo
+// episodio em segundo plano, sem ninguem esperando.
+void stream_conferir_lista(const Stream *fontes, int total) {
+  LoteHashes *l = fontes && total > 0 ? calloc(1, sizeof *l) : NULL;
+  if (!l) return;
+  for (int i = 0; i < total; i++) lotePor(l, &fontes[i]);
+  if (l->q && debrid_tb_conferir_lote(l->p, l->q) > 0) debrid_tb_conferir_esperar(3000);
+  free(l);
+}
+#endif
+
 // A candidata que o player pode abrir ja (fonteantecipa.h), so se ainda for da
 // lista em memoria. -1 = nenhuma.
 int stream_antecipada(int *estado) {
@@ -2239,6 +2276,7 @@ int stream_falha_verificar(FonteFalhaSessao *sessao, unsigned geracao, int escol
   if (!sessao || !url || !tam || falhaCancelada(geracao, cancelado, ctx) ||
       !falhaCandidatas(geracao, escolhida, fontefalha_tentativas(sessao) == 0,
                        &c, &fontes, &nc)) return FONTEFALHA_FIM;
+  stream_conferir_em_lote();   // a primeira da fila nao espera por ela
   for (;;) {
     FonteFalhaRota r;
     char resolvida[NV_MEDIA_URL_MAX] = "", fim[NV_MEDIA_URL_MAX], mime[96] = "";
@@ -2733,6 +2771,7 @@ int stream_primeira_boa_sessao(int tentativas, uint64_t sessao) {
     }
   }
   marco("fonte: verificacao inicio");
+  stream_conferir_em_lote();   // a primeira da fila nao espera por ela
   tVerif = SDL_GetTicks();
   // CONFERIR VARIAS AO MESMO TEMPO (ligado de fabrica): so as primeiras da fila
   // (ate 3) que ja estao PRONTAS no debrid (nao `foraCache`, nao torrent) sao

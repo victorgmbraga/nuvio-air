@@ -7,6 +7,7 @@
 // preferencias do player, mas quem o define e o modulo de video.
 #include "video.h"
 #include "catalogo.h"
+#include "semconta.h"   // NV_RETOMA_EXATA
 #ifdef NV_ANDROID
 #include "streams.h"
 #endif
@@ -37,6 +38,12 @@ int  player_aviso_duracao_ativo(void);
 // da duracao real; metadados/reservas nao servem para converter percentual.
 double player_regra_retomada_inicial(double posSalva, double durSalva,
                                      int percentual, int concluido);
+#if NV_RETOMA_EXATA
+// ONDE RETOMAR NESTA FONTE, em segundos (semconta.h). `posSalva`/`durSalva` ja passaram pela regra de
+// cima (posSalva 0 = so se sabe o percentual inteiro). Mesma duracao (ate 1%): o segundo em que parou.
+// Outra (versao estendida, 25 quadros por segundo): a mesma FRACAO do titulo, sem arredondar.
+double player_regra_ponto_retomada(double posSalva, double durSalva, double durFonte, int percentual);
+#endif
 #ifdef NV_ANDROID
 // Prepara a mesma retomada do Play sem abrir sessao nem gravar progresso.
 int player_precarregar_fonte(int indiceCatalogo, int temporada, int episodio,

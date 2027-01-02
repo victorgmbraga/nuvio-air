@@ -5,7 +5,7 @@
 #include "negcache.h"
 #include "addonurl.h"
 #include "mediaurl.h"
-#include "semconta.h"   // NV_TLS_CONFERE
+#include "semconta.h"   // NV_TLS_CONFERE, NV_DNS_LEMBRA
 #include "tlsconf.h"
 #include "negcache.inc"
 #include <pthread.h>
@@ -143,6 +143,7 @@ typedef struct {
   int lateral;
   char erroTxt[200];
   char erroBuf[256];
+  void *dnsLista;
 } RedeFio;
 static pthread_key_t fioChave;
 static pthread_once_t fioUma = PTHREAD_ONCE_INIT;
@@ -1149,7 +1150,11 @@ static _Thread_local int redeCurlLocal;
 // 4/5: sem TLS de compilador (ver o RedeFio la em cima).
 #define redeErroTxt (redeFio()->erroTxt)
 #define redeErroBuf (redeFio()->erroBuf)
+#define redeDnsLista (redeFio()->dnsLista)
 #else
+#if NV_DNS_LEMBRA
+static _Thread_local void *redeDnsLista;      // ver dnsLembrar
+#endif
 static _Thread_local char redeErroTxt[200];
 static _Thread_local char redeErroBuf[256];   // CURLOPT_ERRORBUFFER (>= 256 bytes)
 #endif
@@ -1609,6 +1614,66 @@ static void descartarHandle(void *c) {
     hostsEsquecer();
   }
 }
+#if NV_DNS_LEMBRA
+// O ENDERECO DE CADA SITE VALE MEIA HORA, e nao o minuto de fabrica da libcurl. MEDIDO na S95D em
+// 01/01/2027: de ~70 consultas do app, 6 levaram 2,03 s (a resposta se perde, e a c-ares 1.18.1 desta TV
+// so pergunta de novo depois disso, com ou sem RES_OPTIONS) e 7 de 0,3 a 1,2 s. Com um minuto de validade
+// o mesmo site era perguntado dezenas de vezes por noite.
+//
+// O SITE QUE MUDA DE LUGAR nao fica meia hora fora do ar: quando a conexao nao se faz (recusada, sem
+// resposta, aperto de mao ou certificado errado) o endereco guardado e a primeira suspeita e sai do
+// cache no pedido seguinte. Como o GET ja repete uma vez, o proprio pedido que falhou se recupera.
+//
+// O cache e um so para o app (dnsShare), e cada pedido o poda pela SUA validade: todos usam esta.
+#define OPT_DNS_VALE       92   // CURLOPT_DNS_CACHE_TIMEOUT, em segundos
+#define OPT_DNS_TROCA   10203   // CURLOPT_RESOLVE; "-host:porta" tira o endereco do cache
+#define DNS_VALE_S       1800
+#define DNS_RUINS           8
+static char dnsRuim[DNS_RUINS][112];
+static pthread_mutex_t dnsRuimTrava = PTHREAD_MUTEX_INITIALIZER;
+static void dnsListaSoltar(void) {
+  if (redeDnsLista && slist_free) slist_free(redeDnsLista);
+  redeDnsLista = NULL;
+}
+// Em todo pedido, depois do reset. A lista e lida pela libcurl so no comeco do pedido; quem falhou
+// pode ser o destino de um redirecionamento, entao saem todos os suspeitos e nao so o desta URL.
+static void dnsLembrar(void *c) {
+  void *l = NULL, *m;
+  int i;
+  dnsListaSoltar();
+  curl_setopt(c, OPT_DNS_VALE, (long)DNS_VALE_S);
+  if (!dnsShare || !slist_append) return;
+  pthread_mutex_lock(&dnsRuimTrava);
+  for (i = 0; i < DNS_RUINS; i++)
+    if (dnsRuim[i][0] && (m = slist_append(l, dnsRuim[i])) != NULL) { l = m; dnsRuim[i][0] = 0; }
+  pthread_mutex_unlock(&dnsRuimTrava);
+  redeDnsLista = l;
+  curl_setopt(c, OPT_DNS_TROCA, l);    // NULL tambem: o pedido de varios saltos reusa o handle sem reset
+}
+// Depois de cada pedido, com o resultado dele.
+static void dnsConferir(void *c, int r, const char *url) {
+  char h[96], alvo[112], *fim = NULL;
+  const char *site;
+  double tcp = 0;
+  int i, k = -1;
+  if (r != 7 && r != 28 && r != 35 && r != 60) return;
+  // 28 com a conexao feita e servidor lento: o endereco esta certo.
+  if (r == 28 && curl_getinfo && !curl_getinfo(c, INFO_TEMPO_TCP, &tcp) && tcp > 0) return;
+  if (curl_getinfo && !curl_getinfo(c, INFO_URL_FINAL, &fim) && fim && *fim) url = fim;
+  hostDaUrl(url, h, sizeof h);
+  site = strstr(h, "://");
+  if (!site || !site[3] || site[3] == '[') return;
+  site += 3;
+  snprintf(alvo, sizeof alvo, "-%s%s", site, strchr(site, ':') ? "" : strncmp(h, "http://", 7) ? ":443" : ":80");
+  pthread_mutex_lock(&dnsRuimTrava);
+  for (i = 0; i < DNS_RUINS; i++) {
+    if (!strcmp(dnsRuim[i], alvo)) { k = -1; break; }
+    if (k < 0 && !dnsRuim[i][0]) k = i;
+  }
+  if (i == DNS_RUINS) snprintf(dnsRuim[k < 0 ? 0 : k], sizeof dnsRuim[0], "%s", alvo);
+  pthread_mutex_unlock(&dnsRuimTrava);
+}
+#endif
 #if NV_TLS_CONFERE
 // CERTIFICADO RECUSADO (curl 60): diz qual site e por que, e lembra dele para a lista de addons. So
 // o host: o caminho de um addon leva a chave da pessoa.
@@ -1646,6 +1711,10 @@ int rede_certificado_recusado(const char *url) {
 static void soltarHandleDesde(void *c, int r, const char *url, unsigned primeiraMs) {
 #if NV_TLS_CONFERE
   if (r == 60) tlsRecusa(c, url);
+#endif
+#if NV_DNS_LEMBRA
+  dnsConferir(c, r, url);
+  dnsListaSoltar();
 #endif
   // #382: HTTP recebido prova conectividade mesmo se o corpo falhou/parou.
   // O CURLcode original continua com o chamador e no painel de pedidos.
@@ -1736,6 +1805,9 @@ static int tlsDeve(const char *url) {
 #endif
 static void opcoesComuns(void *c, const char *url, unsigned long prazoMs) {
   if (dnsShare) curl_setopt(c, 10100 /* CURLOPT_SHARE */, dnsShare);
+#if NV_DNS_LEMBRA
+  dnsLembrar(c);
+#endif
   curl_setopt(c, OPT_TIMEOUT_MS, (long)prazoMs);
   curl_setopt(c, OPT_CONNECTTIMEOUT_MS, (long)conexaoMs(prazoMs));
   // O app roda com fios; sem NOSIGNAL a libcurl usa alarmes para o timeout de
@@ -2526,6 +2598,9 @@ static char *rede_baixar_interno3(const char *url, int segundos, long *tam,
       if (lista) { curl_setopt(c, OPT_HTTPHEADER, (void *)0); if (slist_free) slist_free(lista); lista = NULL; }
       // #382: conta so o resultado final, mas preserva a janela da primeira falha.
       primeiraMs = (unsigned)(inicio + gasto);
+#if NV_DNS_LEMBRA
+      dnsConferir(c, r, url);
+#endif
       descartarHandle(c);
       free(b.p);
       b.p = NULL; b.n = b.cap = 0;
